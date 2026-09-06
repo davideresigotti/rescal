@@ -40,7 +40,7 @@ pub fn render_week_view(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn render_time_axis(f: &mut Frame, app: &App, area: Rect) {
+fn render_time_axis(f: &mut Frame, _app: &App, area: Rect) {
     let block = Block::default()
         .borders(Borders::RIGHT)
         .border_style(Style::default().fg(Color::DarkGray));
@@ -57,29 +57,7 @@ fn render_time_axis(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let start_hour = crate::tui::layout::TimelineLayout::calculate_start_hour(
-        inner_area.height,
-        app.store.config.timeline_start_hour,
-    );
-    let rows_per_hour = crate::tui::layout::TimelineLayout::ROWS_PER_HOUR as usize;
-    let mut lines = Vec::with_capacity(inner_area.height as usize);
-
-    for row in 0..inner_area.height as usize {
-        if row % rows_per_hour == 0 {
-            let hour = start_hour + (row / rows_per_hour) as u32;
-            let display_hour = hour % 24;
-            lines.push(Line::from(Span::styled(
-                format!("{:02}:00", display_hour),
-                Style::default().fg(Color::DarkGray),
-            )));
-        } else {
-            lines.push(Line::from(Span::styled(
-                "  ·",
-                Style::default().fg(Color::Rgb(80, 80, 80)),
-            )));
-        }
-    }
-
+    let lines = crate::tui::layout::TimelineLayout::build_timeline_lines(inner_area.height);
     let p = Paragraph::new(lines);
     f.render_widget(p, inner_area);
 }
@@ -130,38 +108,30 @@ fn render_day_column(
         height: area.height.saturating_sub(2),
     };
 
-    let start_hour = crate::tui::layout::TimelineLayout::calculate_start_hour(
-        inner.height,
-        app.store.config.timeline_start_hour,
-    );
-
     let events = app.store.index.events_for_date(date);
     let positioned = crate::tui::layout::TimelineLayout::layout_day_events(
         &events,
         inner,
-        start_hour,
     );
 
     // If today, render subtle current time line indicator
     if is_today {
         let now = Local::now().time();
-        if now.hour() >= start_hour {
-            let mins_from_start = ((now.hour() - start_hour) as i64) * 60 + (now.minute() as i64);
-            let time_row = (mins_from_start * (crate::tui::layout::TimelineLayout::ROWS_PER_HOUR as i64)) / 60;
-            let now_y = inner.y as i64 + time_row;
-            if now_y >= inner.y as i64 && now_y < (inner.y + inner.height) as i64 {
-                let line_rect = Rect {
-                    x: inner.x,
-                    y: now_y as u16,
-                    width: inner.width,
-                    height: 1,
-                };
-                let now_line = Paragraph::new(Line::from(Span::styled(
-                    format!("─ {:02}:{:02} ─", now.hour(), now.minute()),
-                    Style::default().fg(Color::Red),
-                )));
-                f.render_widget(now_line, line_rect);
-            }
+        let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
+        let time_row = (now_mins * inner.height as i64) / crate::tui::layout::TimelineLayout::TOTAL_MINUTES;
+        let now_y = inner.y as i64 + time_row;
+        if now_y >= inner.y as i64 && now_y < (inner.y + inner.height) as i64 {
+            let line_rect = Rect {
+                x: inner.x,
+                y: now_y as u16,
+                width: inner.width,
+                height: 1,
+            };
+            let now_line = Paragraph::new(Line::from(Span::styled(
+                format!("─ {:02}:{:02} ─", now.hour(), now.minute()),
+                Style::default().fg(Color::Red),
+            )));
+            f.render_widget(now_line, line_rect);
         }
     }
 
