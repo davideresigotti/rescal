@@ -391,6 +391,334 @@ pub struct GoogleApiEventDateTime {
     pub date: Option<String>,
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct GoogleCalendarListResponse {
+    pub items: Option<Vec<GoogleCalendarInfo>>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct GoogleCalendarInfo {
+    pub id: String,
+    pub summary: Option<String>,
+    pub primary: Option<bool>,
+    #[serde(rename = "backgroundColor")]
+    pub background_color: Option<String>,
+    #[serde(rename = "accessRole")]
+    pub access_role: Option<String>,
+}
+
+/// Helper to generate URL-safe and filename-safe slug from calendar summary
+pub fn slugify_name(name: &str) -> String {
+    let s = name.to_lowercase();
+    let mut slug = String::with_capacity(s.len());
+    let mut prev_dash = false;
+    for c in s.chars() {
+        match c {
+            'a'..='z' | '0'..='9' => {
+                slug.push(c);
+                prev_dash = false;
+            }
+            ' ' | '-' | '_' | '/' => {
+                if !prev_dash && !slug.is_empty() {
+                    slug.push('-');
+                    prev_dash = true;
+                }
+            }
+            'à' | 'á' => { slug.push('a'); prev_dash = false; }
+            'è' | 'é' => { slug.push('e'); prev_dash = false; }
+            'ì' | 'í' => { slug.push('i'); prev_dash = false; }
+            'ò' | 'ó' => { slug.push('o'); prev_dash = false; }
+            'ù' | 'ú' => { slug.push('u'); prev_dash = false; }
+            _ => {}
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "calendar".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Fetches all calendars belonging to the authenticated Google account
+pub fn fetch_calendar_list() -> Result<Vec<GoogleCalendarInfo>> {
+    let mut tokens = load_google_tokens()?;
+    let url = "https://www.googleapis.com/calendar/v3/users/me/calendarList";
+
+    let send_req = |token: &str| -> Result<std::process::Output> {
+        let mut cmd = std::process::Command::new("curl");
+        cmd.arg("-s")
+            .arg("-H")
+            .arg(format!("Authorization: Bearer {}", token))
+            .arg(url);
+        cmd.output().map_err(|e| anyhow::anyhow!("Failed to fetch calendar list: {}", e))
+    };
+
+    let output = send_req(&tokens.access_token)?;
+    let mut stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    if stdout_str.contains("UNAUTHENTICATED")
+        || stdout_str.contains("Invalid Credentials")
+        || stdout_str.contains("authError")
+    {
+        let new_token = refresh_access_token(&mut tokens)?;
+        let retry_out = send_req(&new_token)?;
+        stdout_str = String::from_utf8_lossy(&retry_out.stdout).into_owned();
+    }
+
+    if stdout_str.contains(r#""error""#) {
+        bail!("Failed to fetch calendar list from Google: {}", stdout_str);
+    }
+
+    let resp: GoogleCalendarListResponse = serde_json::from_str(&stdout_str)
+        .map_err(|e| anyhow::anyhow!("Failed to parse calendar list ({}): {}", e, stdout_str))?;
+
+    Ok(resp.items.unwrap_or_default())
+}
+
+/// Creates an event in Google Calendar and returns the assigned remote event ID
+pub fn create_remote_event(
+    google_cal_id: &str,
+    event: &crate::store::ics::Event,
+) -> Result<String> {
+    let mut tokens = load_google_tokens()?;
+    let offset = chrono::Local::now().offset().to_string();
+
+    #[derive(serde::Serialize)]
+    struct EventDateTimeReq {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(rename = "dateTime")]
+        date_time: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
+    }
+
+    #[derive(serde::Serialize)]
+    struct CreateEventReq<'a> {
+        summary: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        location: Option<&'a str>,
+        start: EventDateTimeReq,
+        end: EventDateTimeReq,
+    }
+
+    let (start_req, end_req) = if event.all_day {
+        (
+            EventDateTimeReq {
+                date_time: None,
+                date: Some(event.start.format("%Y-%m-%d").to_string()),
+            },
+            EventDateTimeReq {
+                date_time: None,
+                date: Some(event.end.format("%Y-%m-%d").to_string()),
+            },
+        )
+    } else {
+        (
+            EventDateTimeReq {
+                date_time: Some(format!("{}{}", event.start.format("%Y-%m-%dT%H:%M:%S"), offset)),
+                date: None,
+            },
+            EventDateTimeReq {
+                date_time: Some(format!("{}{}", event.end.format("%Y-%m-%dT%H:%M:%S"), offset)),
+                date: None,
+            },
+        )
+    };
+
+    let req_body = CreateEventReq {
+        summary: &event.summary,
+        description: event.description.as_deref(),
+        location: event.location.as_deref(),
+        start: start_req,
+        end: end_req,
+    };
+
+    let json_body = serde_json::to_string(&req_body)?;
+    let url = format!(
+        "https://www.googleapis.com/calendar/v3/calendars/{}/events",
+        url_encode(google_cal_id)
+    );
+
+    let send_req = |token: &str| -> Result<std::process::Output> {
+        let mut cmd = std::process::Command::new("curl");
+        cmd.arg("-s")
+            .arg("-X")
+            .arg("POST")
+            .arg("-H")
+            .arg(format!("Authorization: Bearer {}", token))
+            .arg("-H")
+            .arg("Content-Type: application/json")
+            .arg("-d")
+            .arg(&json_body)
+            .arg(&url);
+        cmd.output().map_err(|e| anyhow::anyhow!("Curl execution error: {}", e))
+    };
+
+    let output = send_req(&tokens.access_token)?;
+    let mut stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    if stdout_str.contains("UNAUTHENTICATED")
+        || stdout_str.contains("Invalid Credentials")
+        || stdout_str.contains("authError")
+    {
+        let new_token = refresh_access_token(&mut tokens)?;
+        let retry_out = send_req(&new_token)?;
+        stdout_str = String::from_utf8_lossy(&retry_out.stdout).into_owned();
+    }
+
+    if stdout_str.contains(r#""error""#) {
+        bail!("Google Calendar API error: {}", stdout_str);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct CreatedResponse {
+        id: String,
+    }
+
+    let resp: CreatedResponse = serde_json::from_str(&stdout_str)
+        .map_err(|e| anyhow::anyhow!("Failed to parse created event ({}): {}", e, stdout_str))?;
+
+    Ok(resp.id)
+}
+
+/// Updates an existing event in Google Calendar
+pub fn update_remote_event(
+    google_cal_id: &str,
+    event: &crate::store::ics::Event,
+) -> Result<()> {
+    let mut tokens = load_google_tokens()?;
+    let offset = chrono::Local::now().offset().to_string();
+
+    #[derive(serde::Serialize)]
+    struct EventDateTimeReq {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(rename = "dateTime")]
+        date_time: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
+    }
+
+    #[derive(serde::Serialize)]
+    struct PatchEventReq<'a> {
+        summary: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        location: Option<&'a str>,
+        start: EventDateTimeReq,
+        end: EventDateTimeReq,
+    }
+
+    let (start_req, end_req) = if event.all_day {
+        (
+            EventDateTimeReq {
+                date_time: None,
+                date: Some(event.start.format("%Y-%m-%d").to_string()),
+            },
+            EventDateTimeReq {
+                date_time: None,
+                date: Some(event.end.format("%Y-%m-%d").to_string()),
+            },
+        )
+    } else {
+        (
+            EventDateTimeReq {
+                date_time: Some(format!("{}{}", event.start.format("%Y-%m-%dT%H:%M:%S"), offset)),
+                date: None,
+            },
+            EventDateTimeReq {
+                date_time: Some(format!("{}{}", event.end.format("%Y-%m-%dT%H:%M:%S"), offset)),
+                date: None,
+            },
+        )
+    };
+
+    let req_body = PatchEventReq {
+        summary: &event.summary,
+        description: event.description.as_deref(),
+        location: event.location.as_deref(),
+        start: start_req,
+        end: end_req,
+    };
+
+    let json_body = serde_json::to_string(&req_body)?;
+    let url = format!(
+        "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}",
+        url_encode(google_cal_id),
+        url_encode(&event.uid)
+    );
+
+    let send_req = |token: &str| -> Result<std::process::Output> {
+        let mut cmd = std::process::Command::new("curl");
+        cmd.arg("-s")
+            .arg("-X")
+            .arg("PATCH")
+            .arg("-H")
+            .arg(format!("Authorization: Bearer {}", token))
+            .arg("-H")
+            .arg("Content-Type: application/json")
+            .arg("-d")
+            .arg(&json_body)
+            .arg(&url);
+        cmd.output().map_err(|e| anyhow::anyhow!("Curl execution error: {}", e))
+    };
+
+    let output = send_req(&tokens.access_token)?;
+    let mut stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    if stdout_str.contains("UNAUTHENTICATED")
+        || stdout_str.contains("Invalid Credentials")
+        || stdout_str.contains("authError")
+    {
+        let new_token = refresh_access_token(&mut tokens)?;
+        let retry_out = send_req(&new_token)?;
+        stdout_str = String::from_utf8_lossy(&retry_out.stdout).into_owned();
+    }
+
+    if stdout_str.contains(r#""error""#) {
+        bail!("Google Calendar API error: {}", stdout_str);
+    }
+
+    Ok(())
+}
+
+/// Deletes an event in Google Calendar
+pub fn delete_remote_event(google_cal_id: &str, event_id: &str) -> Result<()> {
+    let mut tokens = load_google_tokens()?;
+    let url = format!(
+        "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}",
+        url_encode(google_cal_id),
+        url_encode(event_id)
+    );
+
+    let send_req = |token: &str| -> Result<std::process::Output> {
+        let mut cmd = std::process::Command::new("curl");
+        cmd.arg("-s")
+            .arg("-X")
+            .arg("DELETE")
+            .arg("-H")
+            .arg(format!("Authorization: Bearer {}", token))
+            .arg(&url);
+        cmd.output().map_err(|e| anyhow::anyhow!("Curl error: {}", e))
+    };
+
+    let output = send_req(&tokens.access_token)?;
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+
+    if stdout_str.contains("UNAUTHENTICATED")
+        || stdout_str.contains("Invalid Credentials")
+        || stdout_str.contains("authError")
+    {
+        let new_token = refresh_access_token(&mut tokens)?;
+        let _ = send_req(&new_token)?;
+    }
+
+    Ok(())
+}
+
 pub struct GoogleCalendarClient {
     pub calendar_id: String,
     pub auth_service: Option<String>,
@@ -404,9 +732,9 @@ impl GoogleCalendarClient {
         }
     }
 
-    /// Sync local .ics files with Google Calendar API.
+    /// Sync local .ics files with Google Calendar API for a specific remote calendar ID.
     /// Returns the number of events synchronized.
-    pub fn sync(&self) -> Result<usize> {
+    pub fn sync(&self, remote_cal_id: &str) -> Result<usize> {
         if self.calendar_id.is_empty() {
             bail!("Google calendar ID cannot be empty");
         }
@@ -427,7 +755,8 @@ impl GoogleCalendarClient {
 
         loop {
             let mut url = format!(
-                "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&timeMin={}&timeMax={}&maxResults=250",
+                "https://www.googleapis.com/calendar/v3/calendars/{}/events?singleEvents=true&timeMin={}&timeMax={}&maxResults=250",
+                url_encode(remote_cal_id),
                 url_encode(&time_min),
                 url_encode(&time_max),
             );

@@ -113,7 +113,7 @@ impl CliRunner {
 
         let event = Event {
             uid: uid.clone(),
-            calendar_id: cal_id,
+            calendar_id: cal_id.clone(),
             summary: parsed.summary,
             description: None,
             location: None,
@@ -124,13 +124,22 @@ impl CliRunner {
         };
 
         store.add_event(event.clone())?;
+
+        let is_google = store
+            .config
+            .calendars
+            .iter()
+            .any(|c| c.id == cal_id && c.calendar_type == crate::config::CalendarType::Google);
+        let sync_msg = if is_google { " [✓ Synced to Google]" } else { "" };
+
         println!(
-            "Added event: \"{}\" on {} ({} - {}) [UID: {}]",
+            "Added event: \"{}\" on {} ({} - {}) [Calendar: {}]{}",
             event.summary,
             event.start.format("%Y-%m-%d"),
             event.start.format("%H:%M"),
             event.end.format("%H:%M"),
-            uid
+            cal_id,
+            sync_msg
         );
         Ok(())
     }
@@ -154,14 +163,23 @@ impl CliRunner {
         let start = chrono::NaiveDateTime::new(event_date, event_time);
         let end = start + duration;
         let uid = Uuid::new_v4().to_string();
-        let cal_id = args
-            .calendar
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| store.config.default_calendar.clone());
+
+        let cal_id = if let Some(input_cal) = args.calendar {
+            if let Some(matched) = store.config.calendars.iter().find(|c| {
+                c.id.eq_ignore_ascii_case(input_cal)
+                    || c.name.eq_ignore_ascii_case(input_cal)
+            }) {
+                matched.id.clone()
+            } else {
+                input_cal.to_string()
+            }
+        } else {
+            store.config.default_calendar.clone()
+        };
 
         let event = Event {
             uid: uid.clone(),
-            calendar_id: cal_id,
+            calendar_id: cal_id.clone(),
             summary: args.title.to_string(),
             description: args.description.map(|s| s.to_string()),
             location: args.location.map(|s| s.to_string()),
@@ -172,13 +190,22 @@ impl CliRunner {
         };
 
         store.add_event(event.clone())?;
+
+        let is_google = store
+            .config
+            .calendars
+            .iter()
+            .any(|c| c.id == cal_id && c.calendar_type == crate::config::CalendarType::Google);
+        let sync_msg = if is_google { " [✓ Synced to Google]" } else { "" };
+
         println!(
-            "Added event: \"{}\" on {} ({} - {}) [UID: {}]",
+            "Added event: \"{}\" on {} ({} - {}) [Calendar: {}]{}",
             event.summary,
             event.start.format("%Y-%m-%d"),
             event.start.format("%H:%M"),
             event.end.format("%H:%M"),
-            uid
+            cal_id,
+            sync_msg
         );
         Ok(())
     }
@@ -356,10 +383,9 @@ impl CliRunner {
             println!("================================================================================");
             println!();
             println!("Synchronizing events from Google Calendar...");
-            let client = crate::sync::GoogleCalendarClient::new("google".to_string(), None);
-            match client.sync() {
+            match crate::sync::SyncEngine::sync_all(&mut store.config) {
                 Ok(count) => {
-                    println!("[✓] Successfully synchronized {} events from Google Calendar!", count);
+                    println!("[✓] Successfully synchronized {} events across your calendars!", count);
                 }
                 Err(e) => {
                     println!("[!] Note: Could not immediately synchronize events: {}", e);

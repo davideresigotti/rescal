@@ -214,4 +214,87 @@ impl Config {
         let root = Self::calendars_dir()?;
         Ok(root.join(calendar_id))
     }
+
+    /// Automatically register discovered Google calendars in config, assigning colors and slugs.
+    pub fn ensure_google_calendars(
+        &mut self,
+        google_calendars: &[crate::sync::google::GoogleCalendarInfo],
+    ) -> bool {
+        let mut changed = false;
+        let mut used_colors: Vec<String> =
+            self.calendars.iter().map(|c| c.color.clone()).collect();
+        let palette = ["blue", "green", "yellow", "magenta", "cyan", "red", "white"];
+
+        for (i, gcal) in google_calendars.iter().enumerate() {
+            let gcal_id = &gcal.id;
+            let summary = gcal.summary.as_deref().unwrap_or("Calendar");
+            let is_primary = gcal.primary.unwrap_or(false);
+
+            // Check if already in config by url or id
+            let exists = self.calendars.iter().any(|c| {
+                c.url.as_deref() == Some(gcal_id)
+                    || (is_primary && (c.id == "google" || c.id == "personal" || c.url.as_deref() == Some("primary")))
+            });
+
+            if !exists {
+                let mut slug = crate::sync::google::slugify_name(summary);
+                if self.calendars.iter().any(|c| c.id == slug) {
+                    slug = format!("{}-{}", slug, i + 1);
+                }
+
+                // Pick an unused color if possible
+                let color = palette
+                    .iter()
+                    .find(|col| !used_colors.iter().any(|u| u == **col))
+                    .copied()
+                    .unwrap_or_else(|| palette[i % palette.len()]);
+                used_colors.push(color.to_string());
+
+                let is_read_only = gcal
+                    .access_role
+                    .as_deref()
+                    .map(|r| r == "reader" || r == "freeBusyReader")
+                    .unwrap_or(false);
+
+                self.calendars.push(CalendarConfig {
+                    id: slug,
+                    name: summary.to_string(),
+                    color: color.to_string(),
+                    calendar_type: CalendarType::Google,
+                    url: Some(gcal_id.clone()),
+                    user: None,
+                    auth_service: Some("calres_google_oauth".to_string()),
+                    client_id: None,
+                    read_only: is_read_only,
+                });
+                changed = true;
+            } else if is_primary
+                && let Some(c) = self
+                    .calendars
+                    .iter_mut()
+                    .find(|c| c.id == "google" || c.id == "personal")
+                && c.url.is_none()
+            {
+                c.url = Some(gcal_id.clone());
+                changed = true;
+            }
+        }
+
+        // If default_calendar is "default" and we have Google calendars, set default_calendar to personal/google
+        if self.default_calendar == "default"
+            && let Some(primary_cal) = self
+                .calendars
+                .iter()
+                .find(|c| c.calendar_type == CalendarType::Google)
+        {
+            self.default_calendar = primary_cal.id.clone();
+            changed = true;
+        }
+
+        if changed {
+            let _ = self.save();
+            let _ = self.ensure_dirs();
+        }
+        changed
+    }
 }

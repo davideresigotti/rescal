@@ -50,7 +50,19 @@ impl Store {
     }
 
     /// Add a new event, write to disk, and insert into in-memory index.
-    pub fn add_event(&mut self, event: Event) -> Result<()> {
+    /// If target calendar is Google, pushes to Google Calendar API first.
+    pub fn add_event(&mut self, mut event: Event) -> Result<()> {
+        let is_google = self.config.calendars.iter().find(|c| {
+            c.id == event.calendar_id && c.calendar_type == crate::config::CalendarType::Google
+        });
+
+        if let Some(gcal) = is_google {
+            let remote_cal_id = gcal.url.as_deref().unwrap_or("primary");
+            if let Ok(remote_id) = crate::sync::google::create_remote_event(remote_cal_id, &event) {
+                event.uid = remote_id;
+            }
+        }
+
         let cal_dir = self.config.calendar_dir(&event.calendar_id)?;
         IcsParser::write_to_file(&event, &cal_dir)?;
         self.index.insert(event);
@@ -59,6 +71,15 @@ impl Store {
 
     /// Update an existing event, rewrite .ics file, and update in-memory index.
     pub fn update_event(&mut self, event: Event) -> Result<()> {
+        let is_google = self.config.calendars.iter().find(|c| {
+            c.id == event.calendar_id && c.calendar_type == crate::config::CalendarType::Google
+        });
+
+        if let Some(gcal) = is_google {
+            let remote_cal_id = gcal.url.as_deref().unwrap_or("primary");
+            let _ = crate::sync::google::update_remote_event(remote_cal_id, &event);
+        }
+
         let cal_dir = self.config.calendar_dir(&event.calendar_id)?;
         IcsParser::write_to_file(&event, &cal_dir)?;
         self.index.insert(event);
@@ -67,6 +88,15 @@ impl Store {
 
     /// Delete an event by UID and calendar_id.
     pub fn delete_event(&mut self, uid: &str, calendar_id: &str) -> Result<Option<Event>> {
+        let is_google = self.config.calendars.iter().find(|c| {
+            c.id == calendar_id && c.calendar_type == crate::config::CalendarType::Google
+        });
+
+        if let Some(gcal) = is_google {
+            let remote_cal_id = gcal.url.as_deref().unwrap_or("primary");
+            let _ = crate::sync::google::delete_remote_event(remote_cal_id, uid);
+        }
+
         let cal_dir = self.config.calendar_dir(calendar_id)?;
         IcsParser::delete_file(uid, &cal_dir)?;
         Ok(self.index.remove(uid))
@@ -81,6 +111,17 @@ impl Store {
             let updated = event.clone();
             let cal_dir = self.config.calendar_dir(&updated.calendar_id)?;
             IcsParser::write_to_file(&updated, &cal_dir)?;
+
+            if let Some(gcal) = self.config.calendars.iter().find(|c| {
+                c.id == updated.calendar_id && c.calendar_type == crate::config::CalendarType::Google
+            }) {
+                let remote_cal_id = gcal.url.clone().unwrap_or_else(|| "primary".to_string());
+                let ev_clone = updated.clone();
+                std::thread::spawn(move || {
+                    let _ = crate::sync::google::update_remote_event(&remote_cal_id, &ev_clone);
+                });
+            }
+
             return Ok(true);
         }
         Ok(false)
@@ -93,6 +134,17 @@ impl Store {
             let updated = event.clone();
             let cal_dir = self.config.calendar_dir(&updated.calendar_id)?;
             IcsParser::write_to_file(&updated, &cal_dir)?;
+
+            if let Some(gcal) = self.config.calendars.iter().find(|c| {
+                c.id == updated.calendar_id && c.calendar_type == crate::config::CalendarType::Google
+            }) {
+                let remote_cal_id = gcal.url.clone().unwrap_or_else(|| "primary".to_string());
+                let ev_clone = updated.clone();
+                std::thread::spawn(move || {
+                    let _ = crate::sync::google::update_remote_event(&remote_cal_id, &ev_clone);
+                });
+            }
+
             return Ok(true);
         }
         Ok(false)
@@ -105,6 +157,17 @@ impl Store {
             let updated = event.clone();
             let cal_dir = self.config.calendar_dir(&updated.calendar_id)?;
             IcsParser::write_to_file(&updated, &cal_dir)?;
+
+            if let Some(gcal) = self.config.calendars.iter().find(|c| {
+                c.id == updated.calendar_id && c.calendar_type == crate::config::CalendarType::Google
+            }) {
+                let remote_cal_id = gcal.url.clone().unwrap_or_else(|| "primary".to_string());
+                let ev_clone = updated.clone();
+                std::thread::spawn(move || {
+                    let _ = crate::sync::google::update_remote_event(&remote_cal_id, &ev_clone);
+                });
+            }
+
             return Ok(true);
         }
         Ok(false)

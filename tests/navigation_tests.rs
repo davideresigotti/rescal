@@ -1,7 +1,7 @@
 use calres::config::Config;
 use calres::store::Store;
 use calres::tui::app::{App, ViewMode};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Timelike};
 
 #[test]
 fn test_unified_date_cursor_invariant() {
@@ -202,24 +202,28 @@ fn test_jump_today_nearest_event() {
     let today = Local::now().date_naive();
     let now = Local::now().time();
 
-    // Past event (e.g. 5 hours ago)
-    let past_start = now - Duration::hours(5);
+    let (past_start, near_start, dur) = if now.hour() >= 23 {
+        (now - Duration::hours(5), now - Duration::minutes(5), Duration::minutes(2))
+    } else if now.hour() < 2 {
+        (now + Duration::minutes(5), now + Duration::hours(5), Duration::minutes(30))
+    } else {
+        (now - Duration::hours(2), now + Duration::minutes(10), Duration::hours(1))
+    };
+
     let past_ev = Event::new(
         "past".to_string(),
         "default".to_string(),
         "Past Event".to_string(),
         NaiveDateTime::new(today, past_start),
-        NaiveDateTime::new(today, past_start + Duration::hours(1)),
+        NaiveDateTime::new(today, past_start + dur),
     );
 
-    // Near event (e.g. 10 minutes from now)
-    let near_start = now + Duration::minutes(10);
     let near_ev = Event::new(
         "near".to_string(),
         "default".to_string(),
         "Nearest Event".to_string(),
         NaiveDateTime::new(today, near_start),
-        NaiveDateTime::new(today, near_start + Duration::hours(1)),
+        NaiveDateTime::new(today, near_start + dur),
     );
 
     app.store.index.insert(past_ev);

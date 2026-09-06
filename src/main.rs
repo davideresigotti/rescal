@@ -125,7 +125,7 @@ fn main() -> Result<()> {
             && !matches!(cli.command, Some(Commands::Login { .. }))
         {
             eprintln!("Performing initial Google Calendar synchronization...");
-            let _ = SyncEngine::sync_all(&store.config);
+            let _ = SyncEngine::sync_all(&mut store.config);
             if let Ok(reloaded) = Store::load(Config::load()?) {
                 store = reloaded;
             }
@@ -183,7 +183,7 @@ fn main() -> Result<()> {
             }
             Commands::Sync => {
                 println!("Synchronizing remote calendars...");
-                SyncEngine::sync_all(&store.config)?;
+                SyncEngine::sync_all(&mut store.config)?;
                 println!("Synchronization complete.");
                 return Ok(());
             }
