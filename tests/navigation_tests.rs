@@ -115,13 +115,17 @@ fn test_event_navigation_jk() {
     app.select_next_event();
     assert_eq!(app.selected_event_uid, Some("ev-2".to_string()));
 
-    // Press 'j' again -> cycles back to first event
+    // Press 'j' again at last event -> stays on second event (no wrap-around)
     app.select_next_event();
+    assert_eq!(app.selected_event_uid, Some("ev-2".to_string()));
+
+    // Press 'k' -> moves to previous (first event)
+    app.select_prev_event();
     assert_eq!(app.selected_event_uid, Some("ev-1".to_string()));
 
-    // Press 'k' -> moves to previous (second event)
+    // Press 'k' again at first event -> stays on first event (no wrap-around)
     app.select_prev_event();
-    assert_eq!(app.selected_event_uid, Some("ev-2".to_string()));
+    assert_eq!(app.selected_event_uid, Some("ev-1".to_string()));
 }
 
 #[test]

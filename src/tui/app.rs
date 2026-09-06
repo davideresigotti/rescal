@@ -171,7 +171,7 @@ impl App {
         }
     }
 
-    /// Select next event in current day list (moves between events on selected day)
+    /// Select next event in current day list (moves strictly down between events on selected day, no wrap-around)
     pub fn select_next_event(&mut self) {
         let events = self.store.index.events_for_date(self.selected_date);
         if events.is_empty() {
@@ -181,15 +181,25 @@ impl App {
         }
         if let Some(uid) = &self.selected_event_uid {
             if let Some(idx) = events.iter().position(|e| &e.uid == uid) {
-                let next_idx = (idx + 1) % events.len();
-                let next_ev = events[next_idx];
-                self.selected_event_uid = Some(next_ev.uid.clone());
-                self.set_status(format!(
-                    "Focused: \"{}\" ({}-{})",
-                    next_ev.summary,
-                    next_ev.start.format("%H:%M"),
-                    next_ev.end.format("%H:%M")
-                ));
+                if idx + 1 < events.len() {
+                    let next_ev = events[idx + 1];
+                    self.selected_event_uid = Some(next_ev.uid.clone());
+                    self.set_status(format!(
+                        "Focused: \"{}\" ({}-{})",
+                        next_ev.summary,
+                        next_ev.start.format("%H:%M"),
+                        next_ev.end.format("%H:%M")
+                    ));
+                } else {
+                    // Already at the bottom event of the day, do not wrap around
+                    let last_ev = events[idx];
+                    self.set_status(format!(
+                        "Last event: \"{}\" ({}-{})",
+                        last_ev.summary,
+                        last_ev.start.format("%H:%M"),
+                        last_ev.end.format("%H:%M")
+                    ));
+                }
             } else {
                 let ev = events[0];
                 self.selected_event_uid = Some(ev.uid.clone());
@@ -212,7 +222,7 @@ impl App {
         }
     }
 
-    /// Select previous event in current day list (moves between events on selected day)
+    /// Select previous event in current day list (moves strictly up between events on selected day, no wrap-around)
     pub fn select_prev_event(&mut self) {
         let events = self.store.index.events_for_date(self.selected_date);
         if events.is_empty() {
@@ -222,15 +232,25 @@ impl App {
         }
         if let Some(uid) = &self.selected_event_uid {
             if let Some(idx) = events.iter().position(|e| &e.uid == uid) {
-                let prev_idx = if idx == 0 { events.len() - 1 } else { idx - 1 };
-                let prev_ev = events[prev_idx];
-                self.selected_event_uid = Some(prev_ev.uid.clone());
-                self.set_status(format!(
-                    "Focused: \"{}\" ({}-{})",
-                    prev_ev.summary,
-                    prev_ev.start.format("%H:%M"),
-                    prev_ev.end.format("%H:%M")
-                ));
+                if idx > 0 {
+                    let prev_ev = events[idx - 1];
+                    self.selected_event_uid = Some(prev_ev.uid.clone());
+                    self.set_status(format!(
+                        "Focused: \"{}\" ({}-{})",
+                        prev_ev.summary,
+                        prev_ev.start.format("%H:%M"),
+                        prev_ev.end.format("%H:%M")
+                    ));
+                } else {
+                    // Already at the top event of the day, do not wrap around
+                    let first_ev = events[0];
+                    self.set_status(format!(
+                        "First event: \"{}\" ({}-{})",
+                        first_ev.summary,
+                        first_ev.start.format("%H:%M"),
+                        first_ev.end.format("%H:%M")
+                    ));
+                }
             } else {
                 let ev = events[0];
                 self.selected_event_uid = Some(ev.uid.clone());
