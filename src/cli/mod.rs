@@ -250,6 +250,33 @@ impl CliRunner {
                 }
             };
 
+            // Check for client_secret in existing saved tokens or env
+            let saved_secret = crate::sync::google::load_google_tokens()
+                .ok()
+                .and_then(|t| t.client_secret)
+                .or_else(|| std::env::var("GOOGLE_CLIENT_SECRET").ok())
+                .or_else(|| std::env::var("CALRES_GOOGLE_CLIENT_SECRET").ok());
+
+            let client_secret = if let Some(sec) = saved_secret {
+                println!("Using previously saved Google Client Secret.");
+                print!("Press Enter to keep this secret or paste a new one: ");
+                io::stdout().flush()?;
+                let mut sec_input = String::new();
+                stdin.lock().read_line(&mut sec_input)?;
+                let trimmed = sec_input.trim();
+                if trimmed.is_empty() {
+                    sec
+                } else {
+                    trimmed.to_string()
+                }
+            } else {
+                print!("Enter your Google OAuth Client Secret (starts with GOCSPX-...): ");
+                io::stdout().flush()?;
+                let mut sec_input = String::new();
+                stdin.lock().read_line(&mut sec_input)?;
+                sec_input.trim().to_string()
+            };
+
             // Update or create google calendar entry in config
             if let Some(cal) = store
                 .config
@@ -275,6 +302,17 @@ impl CliRunner {
             let _ = store.config.ensure_dirs();
 
             let redirect_uri = crate::sync::google::DEFAULT_REDIRECT_URI;
+
+            // Bind listener to port 8085 BEFORE opening the browser
+            let listener = match std::net::TcpListener::bind("127.0.0.1:8085") {
+                Ok(l) => l,
+                Err(e) => {
+                    println!("[!] Failed to bind to 127.0.0.1:8085: {}", e);
+                    println!("    Please make sure port 8085 is not already in use by another program.");
+                    return Err(e.into());
+                }
+            };
+
             let auth_url = crate::sync::google::build_google_auth_url(&client_id, redirect_uri);
 
             println!();
@@ -295,6 +333,27 @@ impl CliRunner {
                     println!("Please copy and paste the link above into your web browser to select your account.");
                 }
             }
+            println!();
+            println!("Listening for Google authorization callback on http://127.0.0.1:8085...");
+            println!("(If Firefox currently displays \"Unable to connect\" from a previous attempt, simply refresh that tab!)");
+            println!();
+
+            let code = crate::sync::google::listen_for_auth_code(listener)?;
+            println!("[✓] Authorization code received from browser!");
+            println!("Exchanging authorization code with Google for tokens...");
+
+            let tokens = crate::sync::google::exchange_code_for_tokens(
+                &client_id,
+                &client_secret,
+                &code,
+                redirect_uri,
+            )?;
+            let token_path = crate::sync::google::save_google_tokens(&tokens)?;
+            println!();
+            println!("================================================================================");
+            println!(" [✓] Successfully authenticated with Google Calendar!");
+            println!(" Tokens saved securely to: {}", token_path.display());
+            println!("================================================================================");
             println!();
             Ok(())
         } else if choice == "2" || choice.eq_ignore_ascii_case("caldav") {
