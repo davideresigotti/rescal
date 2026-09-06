@@ -34,7 +34,8 @@ impl SyncEngine {
             CalendarType::Google => {
                 let client =
                     GoogleCalendarClient::new(cal.id.clone(), cal.auth_service.clone());
-                client.sync()?;
+                let count = client.sync()?;
+                println!("  [✓] Calendar '{}': synchronized {} events.", cal.name, count);
                 Ok(())
             }
         }

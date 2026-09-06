@@ -107,6 +107,31 @@ fn main() -> Result<()> {
     let config = Config::load()?;
     let mut store = Store::load(config)?;
 
+    // If Google Calendar is authorized but local storage is empty,
+    // perform initial synchronization so events appear immediately.
+    if let Ok(cal_dir) = Config::calendars_dir() {
+        let google_dir = cal_dir.join("google");
+        let has_tokens = cal_dir
+            .parent()
+            .map(|p| p.join("google_tokens.json").exists())
+            .unwrap_or(false);
+        let is_google_empty = !google_dir.exists()
+            || std::fs::read_dir(&google_dir)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(true);
+
+        if has_tokens
+            && is_google_empty
+            && !matches!(cli.command, Some(Commands::Login { .. }))
+        {
+            eprintln!("Performing initial Google Calendar synchronization...");
+            let _ = SyncEngine::sync_all(&store.config);
+            if let Ok(reloaded) = Store::load(Config::load()?) {
+                store = reloaded;
+            }
+        }
+    }
+
     // 1. Fast path: today
     if cli.today {
         return CliRunner::show_today(&store);

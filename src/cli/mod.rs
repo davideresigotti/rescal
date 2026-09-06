@@ -355,6 +355,18 @@ impl CliRunner {
             println!(" Tokens saved securely to: {}", token_path.display());
             println!("================================================================================");
             println!();
+            println!("Synchronizing events from Google Calendar...");
+            let client = crate::sync::GoogleCalendarClient::new("google".to_string(), None);
+            match client.sync() {
+                Ok(count) => {
+                    println!("[✓] Successfully synchronized {} events from Google Calendar!", count);
+                }
+                Err(e) => {
+                    println!("[!] Note: Could not immediately synchronize events: {}", e);
+                    println!("    You can synchronize anytime by running: calres sync");
+                }
+            }
+            println!();
             Ok(())
         } else if choice == "2" || choice.eq_ignore_ascii_case("caldav") {
             println!();

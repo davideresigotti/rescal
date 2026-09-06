@@ -313,6 +313,84 @@ pub fn save_google_tokens(tokens: &GoogleTokens) -> Result<std::path::PathBuf> {
     Ok(token_path)
 }
 
+/// Refreshes the Google OAuth access token using the saved refresh token
+pub fn refresh_access_token(tokens: &mut GoogleTokens) -> Result<String> {
+    let refresh_token = tokens
+        .refresh_token
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("No refresh token available"))?;
+    let client_id = tokens
+        .client_id
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("No client ID available for refresh"))?;
+    let client_secret = tokens.client_secret.as_deref().unwrap_or("");
+
+    let mut cmd = std::process::Command::new("curl");
+    cmd.arg("-s")
+        .arg("-X")
+        .arg("POST")
+        .arg("https://oauth2.googleapis.com/token")
+        .arg("--data-urlencode")
+        .arg(format!("client_id={}", client_id))
+        .arg("--data-urlencode")
+        .arg(format!("refresh_token={}", refresh_token))
+        .arg("--data-urlencode")
+        .arg("grant_type=refresh_token");
+
+    if !client_secret.is_empty() {
+        cmd.arg("--data-urlencode")
+            .arg(format!("client_secret={}", client_secret));
+    }
+
+    let output = cmd
+        .output()
+        .map_err(|e| anyhow::anyhow!("Failed to execute curl for token refresh: {}", e))?;
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || stdout_str.contains(r#""error""#) {
+        bail!("Failed to refresh Google token: {}", stdout_str);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RefreshResponse {
+        access_token: String,
+        expires_in: Option<u64>,
+    }
+
+    let res: RefreshResponse = serde_json::from_str(&stdout_str)
+        .map_err(|e| anyhow::anyhow!("Failed to parse refresh token response: {}", e))?;
+    tokens.access_token = res.access_token.clone();
+    tokens.expires_in = res.expires_in;
+    save_google_tokens(tokens)?;
+    Ok(res.access_token)
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct GoogleEventsListResponse {
+    pub items: Option<Vec<GoogleApiEvent>>,
+    #[serde(rename = "nextPageToken")]
+    pub next_page_token: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct GoogleApiEvent {
+    pub id: Option<String>,
+    #[serde(rename = "iCalUID")]
+    pub ical_uid: Option<String>,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub location: Option<String>,
+    pub status: Option<String>,
+    pub start: Option<GoogleApiEventDateTime>,
+    pub end: Option<GoogleApiEventDateTime>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct GoogleApiEventDateTime {
+    #[serde(rename = "dateTime")]
+    pub date_time: Option<String>,
+    pub date: Option<String>,
+}
+
 pub struct GoogleCalendarClient {
     pub calendar_id: String,
     pub auth_service: Option<String>,
@@ -326,13 +404,144 @@ impl GoogleCalendarClient {
         }
     }
 
-    /// Sync local .ics files with Google Calendar API
-    pub fn sync(&self) -> Result<()> {
+    /// Sync local .ics files with Google Calendar API.
+    /// Returns the number of events synchronized.
+    pub fn sync(&self) -> Result<usize> {
         if self.calendar_id.is_empty() {
             bail!("Google calendar ID cannot be empty");
         }
-        // Background sync implementation hook
-        Ok(())
+
+        let mut tokens = load_google_tokens()
+            .map_err(|e| anyhow::anyhow!("Google credentials not found (please run 'calres login'): {}", e))?;
+
+        let cal_dir = crate::config::Config::calendars_dir()?.join(&self.calendar_id);
+        std::fs::create_dir_all(&cal_dir)?;
+
+        let now = chrono::Utc::now();
+        let time_min = (now - chrono::Duration::days(180)).to_rfc3339();
+        let time_max = (now + chrono::Duration::days(365)).to_rfc3339();
+
+        let mut next_page_token: Option<String> = None;
+        let mut total_synced = 0;
+        let mut token_refreshed = false;
+
+        loop {
+            let mut url = format!(
+                "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&timeMin={}&timeMax={}&maxResults=250",
+                url_encode(&time_min),
+                url_encode(&time_max),
+            );
+
+            if let Some(ref pt) = next_page_token {
+                url.push_str(&format!("&pageToken={}", url_encode(pt)));
+            }
+
+            let mut cmd = std::process::Command::new("curl");
+            cmd.arg("-s")
+                .arg("-H")
+                .arg(format!("Authorization: Bearer {}", tokens.access_token))
+                .arg(&url);
+
+            let output = cmd
+                .output()
+                .map_err(|e| anyhow::anyhow!("Failed to fetch Google Calendar events via curl: {}", e))?;
+            let stdout_str = String::from_utf8_lossy(&output.stdout);
+
+            // Handle 401 Unauthorized / invalid credentials by attempting token refresh
+            if stdout_str.contains("UNAUTHENTICATED")
+                || stdout_str.contains("Invalid Credentials")
+                || stdout_str.contains("authError")
+            {
+                if !token_refreshed {
+                    token_refreshed = true;
+                    refresh_access_token(&mut tokens)?;
+                    continue; // Retry with new access token
+                } else {
+                    bail!("Google authentication failed even after refreshing access token: {}", stdout_str);
+                }
+            }
+
+            if !output.status.success() {
+                bail!("Google Calendar API request failed: {}", stdout_str);
+            }
+
+            let resp: GoogleEventsListResponse = serde_json::from_str(&stdout_str)
+                .map_err(|e| anyhow::anyhow!("Failed to parse Google Calendar API response ({}): {}", e, stdout_str))?;
+
+            if let Some(items) = resp.items {
+                for item in items {
+                    let uid = match item.id.as_deref() {
+                        Some(id) => id.replace('/', "_"),
+                        None => continue,
+                    };
+
+                    if item.status.as_deref() == Some("cancelled") {
+                        let _ = crate::store::ics::IcsParser::delete_file(&uid, &cal_dir);
+                        continue;
+                    }
+
+                    let (start, all_day) = if let Some(st) = &item.start {
+                        if let Some(dt_str) = &st.date_time {
+                            let dt = chrono::DateTime::parse_from_rfc3339(dt_str)
+                                .map(|d| d.naive_local())
+                                .or_else(|_| chrono::NaiveDateTime::parse_from_str(dt_str, "%Y-%m-%dT%H:%M:%S"))
+                                .map_err(|e| anyhow::anyhow!("Failed to parse start dateTime '{}': {}", dt_str, e))?;
+                            (dt, false)
+                        } else if let Some(d_str) = &st.date {
+                            let d = chrono::NaiveDate::parse_from_str(d_str, "%Y-%m-%d")
+                                .map_err(|e| anyhow::anyhow!("Failed to parse start date '{}': {}", d_str, e))?;
+                            (d.and_hms_opt(0, 0, 0).unwrap_or_default(), true)
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    };
+
+                    let end = if let Some(en) = &item.end {
+                        if let Some(dt_str) = &en.date_time {
+                            chrono::DateTime::parse_from_rfc3339(dt_str)
+                                .map(|d| d.naive_local())
+                                .or_else(|_| chrono::NaiveDateTime::parse_from_str(dt_str, "%Y-%m-%dT%H:%M:%S"))
+                                .unwrap_or_else(|_| start + chrono::Duration::hours(1))
+                        } else if let Some(d_str) = &en.date {
+                            chrono::NaiveDate::parse_from_str(d_str, "%Y-%m-%d")
+                                .map(|d| d.and_hms_opt(0, 0, 0).unwrap_or_default())
+                                .unwrap_or_else(|_| start + chrono::Duration::days(1))
+                        } else {
+                            start + chrono::Duration::hours(1)
+                        }
+                    } else {
+                        start + chrono::Duration::hours(1)
+                    };
+
+                    let event = crate::store::ics::Event {
+                        uid,
+                        calendar_id: self.calendar_id.clone(),
+                        summary: item.summary.unwrap_or_else(|| "(No title)".to_string()),
+                        description: item.description,
+                        location: item.location,
+                        start,
+                        end,
+                        all_day,
+                        rrule: None,
+                    };
+
+                    crate::store::ics::IcsParser::write_to_file(&event, &cal_dir)?;
+                    total_synced += 1;
+                }
+            }
+
+            if let Some(token) = resp.next_page_token
+                && !token.is_empty()
+            {
+                next_page_token = Some(token);
+                continue;
+            }
+            break;
+        }
+
+        Ok(total_synced)
     }
 }
 
