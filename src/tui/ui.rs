@@ -98,13 +98,13 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 
     let shortcuts = match app.view_mode {
         ViewMode::Day => {
-            "[h/l] Day  [j/k] Scroll  [Shift+J/K] Move (15m)  [Ctrl+j/k] Dur (15m)  [a] Add  [d] Del  [q] Quit"
+            "[h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [e] Edit  [d] Del  [q] Quit"
         }
         ViewMode::Week => {
-            "[j/k/h/l] Move  [Shift+J/K] Move (15m)  [Ctrl+j/k] Dur (15m)  [a] Add  [d] Del  [t] Today  [q] Quit"
+            "[h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [e] Edit  [d] Del  [t] Today  [q] Quit"
         }
         ViewMode::Month => {
-            "[h/j/k/l] Move  [w/b] Prev/Next Mon  [Enter] Week  [a] Add  [d] Del  [t] Today  [q] Quit"
+            "[h/j/k/l] Move  [w/b] Prev/Next Mon  [Enter] Week  [a] Add  [e] Edit  [d] Del  [t] Today  [q] Quit"
         }
         ViewMode::Year => {
             "[h/j/k/l] Navigate  [w/b] Prev/Next Year  [Enter] Month  [q] Quit"
@@ -122,7 +122,7 @@ fn render_modals(f: &mut Frame, app: &App) {
     match &app.modal {
         ModalState::None => {}
         ModalState::Help => {
-            let area = centered_rect(60, 60, f.area());
+            let area = centered_rect(65, 65, f.area());
             f.render_widget(Clear, area);
 
             let block = Block::default()
@@ -133,15 +133,17 @@ fn render_modals(f: &mut Frame, app: &App) {
             let lines = vec![
                 Line::from(Span::styled("Navigation:", Style::default().add_modifier(Modifier::BOLD))),
                 Line::from("  1 / 2 / 3 / 4     - Switch Day / Week / Month / Year"),
-                Line::from("  h / j / k / l     - Move cursor / scroll"),
-                Line::from("  w / b             - Next / previous interval"),
-                Line::from("  t                 - Jump to today"),
+                Line::from("  h / l             - Move left / right between days"),
+                Line::from("  j / k             - Move down / up between events on selected day"),
+                Line::from("  g / G             - Jump to first / last event on selected day"),
+                Line::from("  w / b             - Next / previous interval (week/month)"),
+                Line::from("  t                 - Jump cursor to today"),
                 Line::from(""),
                 Line::from(Span::styled("Event Manipulation:", Style::default().add_modifier(Modifier::BOLD))),
-                Line::from("  Shift+J / Shift+K - Move event down / up by 15m"),
+                Line::from("  Shift+J / Shift+K - Move event later / earlier by 15m (in-place)"),
                 Line::from("  Shift+H / Shift+L - Move event to prev / next day"),
-                Line::from("  Ctrl+j / Ctrl+k   - Extend / shrink duration (15m, min 15m)"),
-                Line::from("  a / d             - Add new event / Delete selected"),
+                Line::from("  Ctrl+j / Ctrl+k   - Extend / shrink duration by 15m (min 15m)"),
+                Line::from("  a / e / d         - Add event / Edit event / Delete event"),
                 Line::from(""),
                 Line::from(Span::styled("Press [Esc] or [q] to close this window", Style::default().fg(Color::DarkGray))),
             ];

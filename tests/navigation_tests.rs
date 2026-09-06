@@ -76,7 +76,10 @@ fn test_interval_navigation() {
 }
 
 #[test]
-fn test_timeline_vertical_scroll() {
+fn test_event_navigation_jk() {
+    use calres::store::ics::Event;
+    use chrono::{NaiveDateTime, NaiveTime};
+
     let config = Config::default();
     let store = Store {
         index: calres::store::EventIndex::new(),
@@ -84,22 +87,41 @@ fn test_timeline_vertical_scroll() {
     };
 
     let mut app = App::new(store);
-    app.scroll_hour = 8;
+    let date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    app.selected_date = date;
 
-    app.scroll_down();
-    assert_eq!(app.scroll_hour, 9);
+    let ev1 = Event::new(
+        "ev-1".to_string(),
+        "default".to_string(),
+        "First Event".to_string(),
+        NaiveDateTime::new(date, NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
+        NaiveDateTime::new(date, NaiveTime::from_hms_opt(10, 0, 0).unwrap()),
+    );
+    let ev2 = Event::new(
+        "ev-2".to_string(),
+        "default".to_string(),
+        "Second Event".to_string(),
+        NaiveDateTime::new(date, NaiveTime::from_hms_opt(14, 0, 0).unwrap()),
+        NaiveDateTime::new(date, NaiveTime::from_hms_opt(15, 0, 0).unwrap()),
+    );
 
-    app.scroll_up();
-    assert_eq!(app.scroll_hour, 8);
+    app.store.index.insert(ev1);
+    app.store.index.insert(ev2);
+    app.auto_select_event();
 
-    // Test timeline jump top / bottom
-    app.scroll_hour = 0;
-    app.scroll_up();
-    assert_eq!(app.scroll_hour, 0);
+    assert_eq!(app.selected_event_uid, Some("ev-1".to_string()));
 
-    app.scroll_hour = 23;
-    app.scroll_down();
-    assert_eq!(app.scroll_hour, 23);
+    // Press 'j' -> move to second event
+    app.select_next_event();
+    assert_eq!(app.selected_event_uid, Some("ev-2".to_string()));
+
+    // Press 'j' again -> cycles back to first event
+    app.select_next_event();
+    assert_eq!(app.selected_event_uid, Some("ev-1".to_string()));
+
+    // Press 'k' -> moves to previous (second event)
+    app.select_prev_event();
+    assert_eq!(app.selected_event_uid, Some("ev-2".to_string()));
 }
 
 #[test]

@@ -40,15 +40,17 @@ Displays Monday through Sunday across 7 columns with a shared vertical hourly ti
 │     │           │           │           │           │└─────────┘││ Dinner  ││              │
 │     │           │           │           │           │           │└─────────┘│              │
 ├─────┴───────────┴───────────┴───────────┴───────────┴───────────┴───────────┴──────────────┤
-│ [j/k/h/l] Navigate  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [q] Quit │
+│ [h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [q] Quit │
 └────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+> **Fixed Timeline & Full Window Height**: The vertical time axis on the left remains static (does not scroll). It automatically calculates its range from the configured start hour (e.g. 08:00) to fill the entire vertical height of the terminal window from top to bottom without dead space. `j`/`k` navigates directly between events on the selected day.
 
 ---
 
 ## 2. DAY View — 3-Column Vertical Timeline View
 
-Displays 3 consecutive days side-by-side (`Yesterday | Selected Day [Active] | Tomorrow`). Each day features an independent vertical hourly timeline and full event rectangular cards.
+Displays 3 consecutive days side-by-side (`Yesterday | Selected Day [Active] | Tomorrow`). Each day features a fixed vertical hourly timeline using the full available window height and rectangular event cards.
 
 ```text
 ┌ calres ── Day View (3-Day Vertical) ───────────────────────── [06 Sep - 08 Sep 2026] ─ [1] ┐
@@ -82,7 +84,7 @@ Displays 3 consecutive days side-by-side (`Yesterday | Selected Day [Active] | T
 │     ││ Drinks            ││     ││ Pizza with team   ││     │                              │
 │     │└───────────────────┘│     │└───────────────────┘│     │                              │
 ├─────┴─────────────────────┴─────┴─────────────────────┴─────┴──────────────────────────────┤
-│ [h/l] Switch Day  [j/k] Scroll  [Shift+J/K] Move (15m)  [Ctrl+j/k] Duration (15m)  [q] Quit │
+│ [h/l] Switch Day  [j/k] Events  [Shift+J/K] Move (15m)  [Ctrl+j/k] Duration (15m)  [q] Quit │
 └────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 

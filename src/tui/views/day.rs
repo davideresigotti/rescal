@@ -85,17 +85,27 @@ fn render_single_day(
     let time_area = col_split[0];
     let events_area = col_split[1];
 
-    let start_hour = app.scroll_hour;
-    let mut time_lines = Vec::new();
-    let max_hours = (time_area.height as usize / 2).min(24 - start_hour as usize);
+    let start_hour = crate::tui::layout::TimelineLayout::calculate_start_hour(
+        inner.height,
+        app.store.config.timeline_start_hour,
+    );
+    let rows_per_hour = crate::tui::layout::TimelineLayout::ROWS_PER_HOUR as usize;
+    let mut time_lines = Vec::with_capacity(time_area.height as usize);
 
-    for h_offset in 0..max_hours {
-        let hour = start_hour + h_offset as u32;
-        time_lines.push(Line::from(Span::styled(
-            format!("{:02}:00", hour),
-            Style::default().fg(Color::DarkGray),
-        )));
-        time_lines.push(Line::from(Span::raw("")));
+    for row in 0..time_area.height as usize {
+        if row % rows_per_hour == 0 {
+            let hour = start_hour + (row / rows_per_hour) as u32;
+            let display_hour = hour % 24;
+            time_lines.push(Line::from(Span::styled(
+                format!("{:02}:00", display_hour),
+                Style::default().fg(Color::DarkGray),
+            )));
+        } else {
+            time_lines.push(Line::from(Span::styled(
+                "  ·",
+                Style::default().fg(Color::Rgb(80, 80, 80)),
+            )));
+        }
     }
     f.render_widget(Paragraph::new(time_lines), time_area);
 
@@ -104,15 +114,15 @@ fn render_single_day(
     let positioned = crate::tui::layout::TimelineLayout::layout_day_events(
         &events,
         events_area,
-        app.scroll_hour,
+        start_hour,
     );
 
     // If today, render subtle current time line indicator
     if is_today {
         let now = Local::now().time();
-        if now.hour() >= app.scroll_hour {
-            let mins_from_scroll = ((now.hour() - app.scroll_hour) as i64) * 60 + (now.minute() as i64);
-            let time_row = (mins_from_scroll * 2) / 60;
+        if now.hour() >= start_hour {
+            let mins_from_start = ((now.hour() - start_hour) as i64) * 60 + (now.minute() as i64);
+            let time_row = (mins_from_start * (crate::tui::layout::TimelineLayout::ROWS_PER_HOUR as i64)) / 60;
             let now_y = events_area.y as i64 + time_row;
             if now_y >= events_area.y as i64 && now_y < (events_area.y + events_area.height) as i64 {
                 let line_rect = Rect {

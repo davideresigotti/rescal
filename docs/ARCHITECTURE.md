@@ -51,12 +51,13 @@
 ### 2. `src/tui/`
 - **Responsibility**: Interactive modal terminal calendar.
 - **Components**:
-  - `app.rs`: Manages `AppState`, tracking active `ViewMode` (Week, Day, Month, Year), `selected_date: NaiveDate`, active event selection (`selected_event_id: Option<String>`), vertical timeline scroll offset, modal dialogues (Add, Edit, Help, Search, Confirmation).
-  - `events.rs`: Crossterm input listener loop with debounce and tick events.
+  - `app.rs`: Manages `AppState`, tracking active `ViewMode` (Week, Day, Month, Year), canonical `selected_date: NaiveDate`, active event selection (`selected_event_uid: Option<String>`), and modal dialogues (Add, Edit, Help, Search, Confirmation).
+  - `layout.rs`: Computes overlap clusters and fixed timeline scaling so the time axis utilizes all available window height without dead space.
+  - `events.rs`: Crossterm input listener handling Vim modal navigation (`j`/`k` moving between events on the selected day).
   - `ui.rs`: Main ratatui layout containing header tab navigation, view area, and keybinding footer.
   - `views/`:
-    - `week.rs`: Default 7-column layout (Mon-Sun) with shared hourly timeline.
-    - `day.rs`: 3-Column vertical timeline (Yesterday | Today/Selected [Focused] | Tomorrow).
+    - `week.rs`: Default 7-column layout (Mon-Sun) with shared fixed hourly timeline using full available window height.
+    - `day.rs`: 3-Column vertical timeline (Yesterday | Today/Selected [Focused] | Tomorrow) with full-height fixed timelines.
     - `month.rs`: Clean month grid with subtle activity dots and selected-day side preview list.
     - `year.rs`: 12 mini-month matrix with density indicators.
 

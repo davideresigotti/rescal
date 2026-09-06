@@ -20,7 +20,8 @@
 | Key | Action |
 |-----|--------|
 | `h` / `l` | Move left / right between days or columns |
-| `j` / `k` | Move down / up along timeline or event list |
+| `j` / `k` | Move down / up between events on selected day (time axis on left remains fixed; Month/Year: move row) |
+| `g` / `G` | Jump to first / last event on selected day (Month/Year: first / last day of month or year) |
 | `w` / `b` | Advance / rewind by interval (3 days in Day view, 1 week in Week view, 1 month in Month view) |
 | `t` | Jump cursor to Today |
 | `Enter` | Drill down (open day in Week or Month view) |

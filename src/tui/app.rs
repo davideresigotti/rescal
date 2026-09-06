@@ -171,43 +171,85 @@ impl App {
         }
     }
 
-    /// Select next event in current day list
+    /// Select next event in current day list (moves between events on selected day)
     pub fn select_next_event(&mut self) {
         let events = self.store.index.events_for_date(self.selected_date);
         if events.is_empty() {
             self.selected_event_uid = None;
+            self.set_status("No events on this day");
             return;
         }
         if let Some(uid) = &self.selected_event_uid {
             if let Some(idx) = events.iter().position(|e| &e.uid == uid) {
-                if idx + 1 < events.len() {
-                    self.selected_event_uid = Some(events[idx + 1].uid.clone());
-                }
+                let next_idx = (idx + 1) % events.len();
+                let next_ev = events[next_idx];
+                self.selected_event_uid = Some(next_ev.uid.clone());
+                self.set_status(format!(
+                    "Focused: \"{}\" ({}-{})",
+                    next_ev.summary,
+                    next_ev.start.format("%H:%M"),
+                    next_ev.end.format("%H:%M")
+                ));
             } else {
-                self.selected_event_uid = Some(events[0].uid.clone());
+                let ev = events[0];
+                self.selected_event_uid = Some(ev.uid.clone());
+                self.set_status(format!(
+                    "Focused: \"{}\" ({}-{})",
+                    ev.summary,
+                    ev.start.format("%H:%M"),
+                    ev.end.format("%H:%M")
+                ));
             }
         } else {
-            self.selected_event_uid = Some(events[0].uid.clone());
+            let ev = events[0];
+            self.selected_event_uid = Some(ev.uid.clone());
+            self.set_status(format!(
+                "Focused: \"{}\" ({}-{})",
+                ev.summary,
+                ev.start.format("%H:%M"),
+                ev.end.format("%H:%M")
+            ));
         }
     }
 
-    /// Select previous event in current day list
+    /// Select previous event in current day list (moves between events on selected day)
     pub fn select_prev_event(&mut self) {
         let events = self.store.index.events_for_date(self.selected_date);
         if events.is_empty() {
             self.selected_event_uid = None;
+            self.set_status("No events on this day");
             return;
         }
         if let Some(uid) = &self.selected_event_uid {
             if let Some(idx) = events.iter().position(|e| &e.uid == uid) {
-                if idx > 0 {
-                    self.selected_event_uid = Some(events[idx - 1].uid.clone());
-                }
+                let prev_idx = if idx == 0 { events.len() - 1 } else { idx - 1 };
+                let prev_ev = events[prev_idx];
+                self.selected_event_uid = Some(prev_ev.uid.clone());
+                self.set_status(format!(
+                    "Focused: \"{}\" ({}-{})",
+                    prev_ev.summary,
+                    prev_ev.start.format("%H:%M"),
+                    prev_ev.end.format("%H:%M")
+                ));
             } else {
-                self.selected_event_uid = Some(events[0].uid.clone());
+                let ev = events[0];
+                self.selected_event_uid = Some(ev.uid.clone());
+                self.set_status(format!(
+                    "Focused: \"{}\" ({}-{})",
+                    ev.summary,
+                    ev.start.format("%H:%M"),
+                    ev.end.format("%H:%M")
+                ));
             }
         } else {
-            self.selected_event_uid = Some(events[0].uid.clone());
+            let ev = events[events.len() - 1];
+            self.selected_event_uid = Some(ev.uid.clone());
+            self.set_status(format!(
+                "Focused: \"{}\" ({}-{})",
+                ev.summary,
+                ev.start.format("%H:%M"),
+                ev.end.format("%H:%M")
+            ));
         }
     }
 

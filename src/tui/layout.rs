@@ -14,12 +14,25 @@ pub struct TimelineLayout;
 impl TimelineLayout {
     pub const ROWS_PER_HOUR: u16 = 2; // Each terminal row is 30 minutes
 
+    /// Calculate the fixed timeline start hour so that the timeline uses
+    /// the full vertical size of the available window without unused space.
+    pub fn calculate_start_hour(available_height: u16, configured_start: u32) -> u32 {
+        let hours_fit = (available_height / Self::ROWS_PER_HOUR) as u32;
+        if hours_fit >= 24 {
+            0
+        } else if configured_start + hours_fit > 24 {
+            24_u32.saturating_sub(hours_fit)
+        } else {
+            configured_start
+        }
+    }
+
     /// Calculate Rect for each event within a day column.
     /// Supports multi-event overlap clustering (columns split width).
     pub fn layout_day_events<'a>(
         events: &[&'a Event],
         column_inner: Rect,
-        scroll_hour: u32,
+        start_hour: u32,
     ) -> Vec<PositionedEvent<'a>> {
         if events.is_empty() || column_inner.height == 0 || column_inner.width == 0 {
             return Vec::new();
@@ -45,7 +58,7 @@ impl TimelineLayout {
         }
 
         let mut positioned = Vec::new();
-        let scroll_minutes = (scroll_hour as i64) * 60;
+        let start_minutes = (start_hour as i64) * 60;
 
         for cluster in clusters {
             let cluster_len = cluster.len() as u16;
@@ -54,7 +67,7 @@ impl TimelineLayout {
             for (slot_idx, ev) in cluster.into_iter().enumerate() {
                 let start_mins = (ev.start.time().hour() as i64) * 60 + (ev.start.time().minute() as i64);
                 let dur_mins = ev.duration_minutes().max(15);
-                let rel_mins = start_mins - scroll_minutes;
+                let rel_mins = start_mins - start_minutes;
 
                 let row_offset = (rel_mins * (Self::ROWS_PER_HOUR as i64)) / 60;
                 let height_rows = ((dur_mins * (Self::ROWS_PER_HOUR as i64)) / 60).max(2) as u16;
@@ -161,5 +174,15 @@ mod tests {
         ev1.shift_time(30);
         let positioned2 = TimelineLayout::layout_day_events(&[&ev1], col, 8);
         assert_eq!(positioned2[0].rect.y, 7); // 2 rows lower!
+    }
+
+    #[test]
+    fn test_calculate_start_hour_full_height() {
+        // Height = 24 rows -> 12 hours fit -> 8..20
+        assert_eq!(TimelineLayout::calculate_start_hour(24, 8), 8);
+        // Height = 36 rows -> 18 hours fit -> 6..24
+        assert_eq!(TimelineLayout::calculate_start_hour(36, 8), 6);
+        // Height = 48 rows -> 24 hours fit -> 0..24
+        assert_eq!(TimelineLayout::calculate_start_hour(48, 8), 0);
     }
 }

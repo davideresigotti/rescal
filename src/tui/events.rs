@@ -258,7 +258,6 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             }
             _ => {
                 app.select_next_event();
-                app.scroll_down();
             }
         },
         KeyCode::Char('k') | KeyCode::Up => match app.view_mode {
@@ -272,7 +271,6 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             }
             _ => {
                 app.select_prev_event();
-                app.scroll_up();
             }
         },
         KeyCode::Char('w') => {
@@ -301,7 +299,11 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 }
             }
             _ => {
-                app.scroll_hour = 0;
+                let events = app.store.index.events_for_date(app.selected_date);
+                if let Some(first) = events.first() {
+                    app.selected_event_uid = Some(first.uid.clone());
+                    app.set_status(format!("Focused first event: \"{}\"", first.summary));
+                }
             }
         },
         KeyCode::Char('G') => match app.view_mode {
@@ -322,7 +324,11 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 }
             }
             _ => {
-                app.scroll_hour = 16;
+                let events = app.store.index.events_for_date(app.selected_date);
+                if let Some(last) = events.last() {
+                    app.selected_event_uid = Some(last.uid.clone());
+                    app.set_status(format!("Focused last event: \"{}\"", last.summary));
+                }
             }
         },
         KeyCode::Enter => match app.view_mode {

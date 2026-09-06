@@ -25,7 +25,7 @@ If something is ambiguous or conflicts with user requirements, ask the user inst
      - **DAY View (3-Column Vertical)**: Displays 3 consecutive days side-by-side (Yesterday | Today/Selected [Focused] | Tomorrow) where each day has its own full vertical hourly timeline and matching rectangular event boxes (time on top of title).
      - **MONTH View**: Clean, compact full-month grid displaying all days with subtle activity indicators (dots/badges) rather than cramped event text, paired with a selected-day event list preview panel.
      - **YEAR View**: 3x4 mini-month matrix showing yearly activity density and active date highlight.
-   - Strict **Vim ergonomics**: modal navigation (`hjkl`, `w`/`b`, `g`/`G`, `t`, `/`, `a`, `e`, `d`, `q`).
+   - Strict **Vim ergonomics**: modal navigation (`hjkl`, `w`/`b`, `g`/`G`, `t`, `/`, `a`, `e`, `d`, `q`). In timeline views (Week and Day), `j`/`k` moves focus sequentially between events in the currently selected day; the timeline hours on the left remain fixed and automatically utilize all the vertical size of the available window.
    - **Fast In-Place Duration Resizing**: Across all views where an event is selected, pressing `Ctrl+j` (extend downwards) or `Ctrl+k` (shrink upwards) increases or decreases the event duration by **15 minutes** (modifies `DTEND`, persists to local `.ics`, minimum duration 15m).
    - **Fast In-Place Event Shifting (Move Time)**: When an event is selected, pressing `Shift+J` (`J`) or `Shift+K` (`K`) moves the entire event earlier or later by **15 minutes**. The user sees the visual rectangle containing the event name slide up or down the timeline in real time, automatically recalculating and updating both `DTSTART` and `DTEND` in its `.ics` file. (Pressing `Shift+H` / `Shift+L` shifts the event to the previous / next day at the same time).
    - **Unified Date Cursor & Seamless View Transitions**: The active selected date (and focused event) is globally preserved across all view changes. Navigating to a specific date in Month View and switching to Week (`2`) or Day (`1`) immediately focuses that exact same day without resetting the cursor.
@@ -127,7 +127,7 @@ Displays Monday through Sunday across 7 columns with a shared vertical hourly ti
 │     │           │           │           │           │└─────────┘││ Dinner  ││              │
 │     │           │           │           │           │           │└─────────┘│              │
 ├─────┴───────────┴───────────┴───────────┴───────────┴───────────┴───────────┴──────────────┤
-│ [j/k/h/l] Navigate  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [q] Quit │
+│ [h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [q] Quit │
 └────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -165,7 +165,7 @@ Displays 3 consecutive days side-by-side (`Yesterday | Selected Day [Active] | T
 │     ││ Drinks            ││     ││ Pizza with team   ││     │                              │
 │     │└───────────────────┘│     │└───────────────────┘│     │                              │
 ├─────┴─────────────────────┴─────┴─────────────────────┴─────┴──────────────────────────────┤
-│ [h/l] Switch Day  [j/k] Scroll  [Shift+J/K] Move (15m)  [Ctrl+j/k] Duration (15m)  [q] Quit │
+│ [h/l] Switch Day  [j/k] Events  [Shift+J/K] Move (15m)  [Ctrl+j/k] Duration (15m)  [q] Quit │
 └────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -226,7 +226,8 @@ Overview of the full year showing 12 mini-months with day density badges and act
 ### Global & Normal Mode
 - `1` / `2` / `3` / `4`: Switch to Day / Week / Month / Year view (strictly preserves the active selected day across transitions).
 - `h` / `l`: Move focus between day columns (Yesterday <-> Today <-> Tomorrow in Day View; Mon <-> Sun in Week View).
-- `j` / `k`: Scroll up / down through vertical hourly time slots or events.
+- `j` / `k`: Move between events on the selected day in Day and Week views (time on left remains fixed across the full vertical size of the window). In Month and Year views, move between weeks or quarters.
+- `g` / `G`: Jump to the first / last event on the selected day (Month/Year: first / last day of month or year).
 - `w` / `b`: Next / previous interval (3 days in Day View; 1 week in Week View; 1 month in Month View).
 - `t`: Jump cursor to today.
 - `a`: Add new event (opens quick-input modal).
