@@ -227,12 +227,13 @@ impl App {
         self.ensure_selected_event_visible();
     }
 
-    /// Select next event in current day list (moves strictly down between events on selected day, no wrap-around)
+    /// Select next event in current day list (moves strictly down between events, scrolls timeline smoothly)
     pub fn select_next_event(&mut self) {
         let events = self.store.index.events_for_date(self.selected_date);
         if events.is_empty() {
             self.selected_event_uid = None;
-            self.set_status("No events on this day");
+            self.scroll_down(2);
+            self.set_status("No events on this day (scrolling)");
             return;
         }
         if let Some(uid) = &self.selected_event_uid {
@@ -247,14 +248,15 @@ impl App {
                         next_ev.end.format("%H:%M")
                     ));
                 } else {
-                    // Already at the bottom event of the day, do not wrap around
-                    let last_ev = events[idx];
-                    self.set_status(format!(
+                    // Already at the bottom event of the day, scroll down smoothly
+                    let msg = format!(
                         "Last event: \"{}\" ({}-{})",
-                        last_ev.summary,
-                        last_ev.start.format("%H:%M"),
-                        last_ev.end.format("%H:%M")
-                    ));
+                        events[idx].summary,
+                        events[idx].start.format("%H:%M"),
+                        events[idx].end.format("%H:%M")
+                    );
+                    self.scroll_down(2);
+                    self.set_status(msg);
                 }
             } else {
                 let ev = events[0];
@@ -279,12 +281,13 @@ impl App {
         self.ensure_selected_event_visible();
     }
 
-    /// Select previous event in current day list (moves strictly up between events on selected day, no wrap-around)
+    /// Select previous event in current day list (moves strictly up between events, scrolls timeline smoothly)
     pub fn select_prev_event(&mut self) {
         let events = self.store.index.events_for_date(self.selected_date);
         if events.is_empty() {
             self.selected_event_uid = None;
-            self.set_status("No events on this day");
+            self.scroll_up(2);
+            self.set_status("No events on this day (scrolling)");
             return;
         }
         if let Some(uid) = &self.selected_event_uid {
@@ -299,14 +302,15 @@ impl App {
                         prev_ev.end.format("%H:%M")
                     ));
                 } else {
-                    // Already at the top event of the day, do not wrap around
-                    let first_ev = events[0];
-                    self.set_status(format!(
+                    // Already at the top event of the day, scroll up smoothly
+                    let msg = format!(
                         "First event: \"{}\" ({}-{})",
-                        first_ev.summary,
-                        first_ev.start.format("%H:%M"),
-                        first_ev.end.format("%H:%M")
-                    ));
+                        events[0].summary,
+                        events[0].start.format("%H:%M"),
+                        events[0].end.format("%H:%M")
+                    );
+                    self.scroll_up(2);
+                    self.set_status(msg);
                 }
             } else {
                 let ev = events[0];

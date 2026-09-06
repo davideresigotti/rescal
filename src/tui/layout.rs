@@ -15,16 +15,15 @@ impl TimelineLayout {
     pub const TOTAL_MINUTES: i64 = 1440; // 24 hours * 60 minutes
 
     /// Calculates the number of rows per hour based on the visible timeline window height.
-    /// Dynamically adapts to any terminal height (1, 2, 3, 4, 5, 6... rows/hour).
-    /// Guarantees that:
-    /// 1. Every single hour has an identical integer number of rows (100% symmetric gaps).
-    /// 2. Total rows (24 * rows_per_hour) is at least the visible height, preventing any blank void.
+    /// Never drops below 4 rows/hour (1 row = 15 minutes), ensuring high resolution event rendering.
+    /// On short windows, the content becomes smoothly scrollable rather than cramming rows.
+    /// On tall windows (> 96 rows), scales up dynamically to utilize the full height.
     #[inline]
     pub fn rows_per_hour(visible_height: u16) -> u16 {
         if visible_height == 0 {
             return 4;
         }
-        visible_height.div_ceil(24).clamp(1, 12)
+        visible_height.div_ceil(24).clamp(4, 12)
     }
 
     #[inline]
@@ -251,14 +250,13 @@ mod tests {
     #[test]
     fn test_dynamic_rows_per_hour() {
         assert_eq!(TimelineLayout::rows_per_hour(0), 4);
-        assert_eq!(TimelineLayout::rows_per_hour(20), 1);
-        assert_eq!(TimelineLayout::rows_per_hour(24), 1);
-        assert_eq!(TimelineLayout::rows_per_hour(25), 2);
-        assert_eq!(TimelineLayout::rows_per_hour(48), 2);
-        assert_eq!(TimelineLayout::rows_per_hour(72), 3);
-        assert_eq!(TimelineLayout::rows_per_hour(75), 4); // User's terminal height!
+        assert_eq!(TimelineLayout::rows_per_hour(20), 4); // Clamped to 4 on short window
+        assert_eq!(TimelineLayout::rows_per_hour(24), 4);
+        assert_eq!(TimelineLayout::rows_per_hour(48), 4);
+        assert_eq!(TimelineLayout::rows_per_hour(72), 4);
+        assert_eq!(TimelineLayout::rows_per_hour(75), 4);
         assert_eq!(TimelineLayout::rows_per_hour(96), 4);
-        assert_eq!(TimelineLayout::rows_per_hour(120), 5);
+        assert_eq!(TimelineLayout::rows_per_hour(120), 5); // Scales up on tall window
         assert_eq!(TimelineLayout::rows_per_hour(144), 6);
     }
 }

@@ -20,8 +20,10 @@
 | Key | Action |
 |-----|--------|
 | `h` / `l` | Move left / right between days or columns |
-| `j` / `k` | Move down / up strictly between events on selected day (Month/Year: move row) |
+| `j` / `k` | Move down / up between events on selected day (smoothly scrolls timeline at boundaries) |
+| `Ctrl+e` / `Ctrl+y` | Scroll timeline down / up by 2 rows (30m) |
 | `Ctrl+d` / `Ctrl+u` | Scroll timeline down / up by 4 hours (16 rows) |
+| Mouse Wheel | Scroll timeline up / down smoothly |
 | `g` / `G` | Jump to first / last event on selected day (Month/Year: first / last day of month or year) |
 | `w` / `b` | Advance / rewind by interval (3 days in Day view, 1 week in Week view, 1 month in Month view) |
 | `t` | Jump cursor to Today |

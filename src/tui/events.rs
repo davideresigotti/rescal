@@ -9,12 +9,27 @@ pub enum AppEvent {
 }
 
 pub fn handle_event(app: &mut App, timeout: Duration) -> anyhow::Result<()> {
-    if event::poll(timeout)?
-        && let CrosstermEvent::Key(key) = event::read()?
-    {
-        handle_key(app, key);
+    if event::poll(timeout)? {
+        match event::read()? {
+            CrosstermEvent::Key(key) => handle_key(app, key),
+            CrosstermEvent::Mouse(mouse) => handle_mouse(app, mouse),
+            _ => {}
+        }
     }
     Ok(())
+}
+
+fn handle_mouse(app: &mut App, mouse: crossterm::event::MouseEvent) {
+    use crossterm::event::MouseEventKind;
+    match mouse.kind {
+        MouseEventKind::ScrollDown => {
+            app.scroll_down(2);
+        }
+        MouseEventKind::ScrollUp => {
+            app.scroll_up(2);
+        }
+        _ => {}
+    }
 }
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -193,6 +208,14 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             KeyCode::Char('u') => {
                 let step = app.rows_per_hour() * 4;
                 app.scroll_up(step);
+                return;
+            }
+            KeyCode::Char('e') => {
+                app.scroll_down(2);
+                return;
+            }
+            KeyCode::Char('y') => {
+                app.scroll_up(2);
                 return;
             }
             KeyCode::Char('c') => {
