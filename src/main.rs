@@ -102,13 +102,7 @@ enum Commands {
     },
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
-    let config = Config::load()?;
-    let mut store = Store::load(config)?;
-
-    // If Google Calendar is authorized but local storage is empty,
-    // perform initial synchronization so events appear immediately.
+fn ensure_initial_sync(store: &mut Store) -> Result<()> {
     if let Ok(cal_dir) = Config::calendars_dir() {
         let google_dir = cal_dir.join("google");
         let has_tokens = cal_dir
@@ -120,16 +114,43 @@ fn main() -> Result<()> {
                 .map(|mut it| it.next().is_none())
                 .unwrap_or(true);
 
-        if has_tokens
-            && is_google_empty
-            && !matches!(cli.command, Some(Commands::Login { .. }))
-        {
+        if has_tokens && is_google_empty {
             eprintln!("Performing initial Google Calendar synchronization...");
             let _ = SyncEngine::sync_all(&mut store.config);
             if let Ok(reloaded) = Store::load(Config::load()?) {
-                store = reloaded;
+                *store = reloaded;
             }
         }
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let config = Config::load()?;
+
+    // Check for quick calendar shortcut: e.g. `c -work gym workout` or `c add -work gym workout`
+    if let Some(action) = calres::cli::check_calendar_shortcut(&raw_args, &config) {
+        let mut store = Store::load(config)?;
+        ensure_initial_sync(&mut store)?;
+        match action {
+            calres::cli::CalendarAction::ShowToday(cal_id) => {
+                return CliRunner::show_today_for_calendar(&store, &cal_id);
+            }
+            calres::cli::CalendarAction::ShowWeek(cal_id) => {
+                return CliRunner::show_week_for_calendar(&store, &cal_id);
+            }
+            calres::cli::CalendarAction::AddEvent { calendar_id, text } => {
+                return CliRunner::add_from_natural_with_calendar(&mut store, Some(&calendar_id), &text);
+            }
+        }
+    }
+
+    let cli = Cli::parse();
+    let mut store = Store::load(config)?;
+
+    if !matches!(cli.command, Some(Commands::Login { .. })) {
+        ensure_initial_sync(&mut store)?;
     }
 
     // 1. Fast path: today

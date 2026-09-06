@@ -205,7 +205,7 @@ fn test_jump_today_nearest_event() {
     let (past_start, near_start, dur) = if now.hour() >= 23 {
         (now - Duration::hours(5), now - Duration::minutes(5), Duration::minutes(2))
     } else if now.hour() < 2 {
-        (now + Duration::minutes(5), now + Duration::hours(5), Duration::minutes(30))
+        (now + Duration::hours(5), now + Duration::minutes(5), Duration::minutes(30))
     } else {
         (now - Duration::hours(2), now + Duration::minutes(10), Duration::hours(1))
     };

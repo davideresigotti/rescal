@@ -1,12 +1,137 @@
 pub mod parser;
 pub mod stdout;
 
+use crate::config::{CalendarConfig, Config};
 use crate::store::{Event, Store};
 use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use parser::{parse_duration, parse_natural_event, parse_time};
 use stdout::StdoutPrinter;
 use uuid::Uuid;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CalendarAction {
+    ShowToday(String),
+    ShowWeek(String),
+    AddEvent {
+        calendar_id: String,
+        text: String,
+    },
+}
+
+pub fn is_reserved_flag(candidate: &str) -> bool {
+    matches!(
+        candidate,
+        "t" | "today"
+            | "w"
+            | "week"
+            | "h"
+            | "help"
+            | "V"
+            | "version"
+            | "d"
+            | "date"
+            | "dur"
+            | "duration"
+            | "c"
+            | "calendar"
+            | "l"
+            | "location"
+            | "m"
+            | "description"
+            | "from"
+            | "to"
+            | "client-id"
+    )
+}
+
+pub fn find_matching_calendar<'a>(candidate: &str, config: &'a Config) -> Option<&'a CalendarConfig> {
+    let cand_clean = candidate.trim().to_lowercase();
+    if cand_clean.is_empty() {
+        return None;
+    }
+
+    // 1. Exact match by id (case-insensitive)
+    if let Some(c) = config.calendars.iter().find(|c| c.id.to_lowercase() == cand_clean) {
+        return Some(c);
+    }
+
+    // 2. Exact match by name (case-insensitive, spaces replaced by '-' or direct)
+    if let Some(c) = config.calendars.iter().find(|c| {
+        c.name.to_lowercase() == cand_clean
+            || c.name.to_lowercase().replace(' ', "-") == cand_clean
+            || c.name.to_lowercase().replace(' ', "_") == cand_clean
+    }) {
+        return Some(c);
+    }
+
+    // 3. Prefix match if candidate has at least 2 characters
+    if cand_clean.len() >= 2 {
+        if let Some(c) = config.calendars.iter().find(|c| {
+            c.id.to_lowercase().starts_with(&cand_clean)
+        }) {
+            return Some(c);
+        }
+
+        if let Some(c) = config.calendars.iter().find(|c| {
+            c.name.to_lowercase().starts_with(&cand_clean)
+                || c.name.to_lowercase().replace(' ', "-").starts_with(&cand_clean)
+        }) {
+            return Some(c);
+        }
+    }
+
+    None
+}
+
+pub fn check_calendar_shortcut(args: &[String], config: &Config) -> Option<CalendarAction> {
+    if args.len() < 2 {
+        return None;
+    }
+
+    let mut cal_candidate_opt = None;
+    let mut remaining_args = Vec::new();
+
+    if args[1] == "add" {
+        if args.len() >= 3 && args[2].starts_with('-') {
+            let candidate = args[2].trim_start_matches('-');
+            if !is_reserved_flag(candidate) {
+                cal_candidate_opt = Some(candidate);
+                remaining_args = args[3..].to_vec();
+            }
+        }
+    } else if args[1].starts_with('-') {
+        let candidate = args[1].trim_start_matches('-');
+        if !is_reserved_flag(candidate) {
+            cal_candidate_opt = Some(candidate);
+            remaining_args = args[2..].to_vec();
+        }
+    }
+
+    let candidate = cal_candidate_opt?;
+    let matched_cal = find_matching_calendar(candidate, config)?;
+    let cal_id = matched_cal.id.clone();
+
+    if remaining_args.is_empty() {
+        return Some(CalendarAction::ShowToday(cal_id));
+    }
+
+    if remaining_args.len() == 1 {
+        let arg = remaining_args[0].as_str();
+        if arg == "-t" || arg == "--today" {
+            return Some(CalendarAction::ShowToday(cal_id));
+        }
+        if arg == "-w" || arg == "--week" {
+            return Some(CalendarAction::ShowWeek(cal_id));
+        }
+    }
+
+    let text = remaining_args.join(" ");
+    Some(CalendarAction::AddEvent {
+        calendar_id: cal_id,
+        text,
+    })
+}
 
 #[derive(Debug, Default)]
 pub struct AddEventArgs<'a> {
@@ -30,6 +155,20 @@ impl CliRunner {
         Ok(())
     }
 
+    pub fn show_today_for_calendar(store: &Store, calendar_id: &str) -> Result<()> {
+        let today = Local::now().date_naive();
+        let events: Vec<&Event> = store
+            .index
+            .events_for_date(today)
+            .into_iter()
+            .filter(|e| e.calendar_id.eq_ignore_ascii_case(calendar_id))
+            .collect();
+        println!("Calendar: {}", calendar_id);
+        StdoutPrinter::print_day(today, &events)
+            .context("Failed to print today's schedule to stdout")?;
+        Ok(())
+    }
+
     pub fn show_week(store: &Store) -> Result<()> {
         let today = Local::now().date_naive();
         // Determine Monday of the current week
@@ -43,6 +182,29 @@ impl CliRunner {
             week_events.push((day, events));
         }
 
+        StdoutPrinter::print_week(monday, &week_events)
+            .context("Failed to print week's schedule to stdout")?;
+        Ok(())
+    }
+
+    pub fn show_week_for_calendar(store: &Store, calendar_id: &str) -> Result<()> {
+        let today = Local::now().date_naive();
+        let days_from_mon = today.weekday().num_days_from_monday();
+        let monday = today - Duration::days(days_from_mon as i64);
+
+        let mut week_events = Vec::with_capacity(7);
+        for d in 0..7 {
+            let day = monday + Duration::days(d);
+            let events: Vec<&Event> = store
+                .index
+                .events_for_date(day)
+                .into_iter()
+                .filter(|e| e.calendar_id.eq_ignore_ascii_case(calendar_id))
+                .collect();
+            week_events.push((day, events));
+        }
+
+        println!("Calendar: {}", calendar_id);
         StdoutPrinter::print_week(monday, &week_events)
             .context("Failed to print week's schedule to stdout")?;
         Ok(())
@@ -106,10 +268,32 @@ impl CliRunner {
     }
 
     pub fn add_from_natural(store: &mut Store, text: &str) -> Result<()> {
+        Self::add_from_natural_with_calendar(store, None, text)
+    }
+
+    pub fn add_from_natural_with_calendar(
+        store: &mut Store,
+        target_cal: Option<&str>,
+        text: &str,
+    ) -> Result<()> {
         let today = Local::now().date_naive();
         let parsed = parse_natural_event(text, today)?;
         let uid = Uuid::new_v4().to_string();
-        let cal_id = store.config.default_calendar.clone();
+
+        let cal_id = if let Some(input_cal) = target_cal {
+            if let Some(matched) = store.config.calendars.iter().find(|c| {
+                c.id.eq_ignore_ascii_case(input_cal)
+                    || c.name.eq_ignore_ascii_case(input_cal)
+                    || c.id.to_lowercase().starts_with(&input_cal.to_lowercase())
+                    || c.name.to_lowercase().starts_with(&input_cal.to_lowercase())
+            }) {
+                matched.id.clone()
+            } else {
+                input_cal.to_string()
+            }
+        } else {
+            store.config.default_calendar.clone()
+        };
 
         let event = Event {
             uid: uid.clone(),

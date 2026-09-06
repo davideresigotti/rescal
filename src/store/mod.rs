@@ -51,22 +51,28 @@ impl Store {
 
     /// Add a new event, write to disk, and insert into in-memory index.
     /// If target calendar is Google, pushes to Google Calendar API first.
-    pub fn add_event(&mut self, mut event: Event) -> Result<()> {
+    pub fn add_event(&mut self, mut event: Event) -> Result<String> {
         let is_google = self.config.calendars.iter().find(|c| {
             c.id == event.calendar_id && c.calendar_type == crate::config::CalendarType::Google
         });
 
         if let Some(gcal) = is_google {
             let remote_cal_id = gcal.url.as_deref().unwrap_or("primary");
-            if let Ok(remote_id) = crate::sync::google::create_remote_event(remote_cal_id, &event) {
-                event.uid = remote_id;
+            match crate::sync::google::create_remote_event(remote_cal_id, &event) {
+                Ok(remote_id) => {
+                    event.uid = remote_id;
+                }
+                Err(e) => {
+                    eprintln!("Warning: Failed to sync event to Google Calendar: {}", e);
+                }
             }
         }
 
         let cal_dir = self.config.calendar_dir(&event.calendar_id)?;
         IcsParser::write_to_file(&event, &cal_dir)?;
+        let uid = event.uid.clone();
         self.index.insert(event);
-        Ok(())
+        Ok(uid)
     }
 
     /// Update an existing event, rewrite .ics file, and update in-memory index.

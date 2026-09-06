@@ -51,3 +51,156 @@ fn test_parse_natural_event_weekday() {
     assert_eq!(res.start.date().weekday(), chrono::Weekday::Fri);
     assert_eq!(res.start.time(), NaiveTime::from_hms_opt(15, 30, 0).unwrap());
 }
+
+#[test]
+fn test_calendar_shortcut_add_event() {
+    use calres::cli::{check_calendar_shortcut, CalendarAction};
+    use calres::config::{CalendarConfig, CalendarType, Config};
+
+    let config = Config {
+        default_calendar: "default".to_string(),
+        time_format_24h: true,
+        week_start_monday: true,
+        timeline_start_hour: 8,
+        timeline_end_hour: 22,
+        calendars: vec![
+            CalendarConfig {
+                id: "default".to_string(),
+                name: "Personal".to_string(),
+                color: "blue".to_string(),
+                calendar_type: CalendarType::Local,
+                url: None,
+                user: None,
+                auth_service: None,
+                client_id: None,
+                read_only: false,
+            },
+            CalendarConfig {
+                id: "work".to_string(),
+                name: "work".to_string(),
+                color: "white".to_string(),
+                calendar_type: CalendarType::Google,
+                url: Some("work@example.com".to_string()),
+                user: None,
+                auth_service: None,
+                client_id: None,
+                read_only: false,
+            },
+            CalendarConfig {
+                id: "sport".to_string(),
+                name: "Sport".to_string(),
+                color: "magenta".to_string(),
+                calendar_type: CalendarType::Google,
+                url: None,
+                user: None,
+                auth_service: None,
+                client_id: None,
+                read_only: false,
+            },
+        ],
+    };
+
+    // c -work gym workout
+    let args = vec!["c".into(), "-work".into(), "gym".into(), "workout".into()];
+    let res = check_calendar_shortcut(&args, &config);
+    assert_eq!(
+        res,
+        Some(CalendarAction::AddEvent {
+            calendar_id: "work".to_string(),
+            text: "gym workout".to_string(),
+        })
+    );
+
+    // c -sport soccer practice tomorrow at 6pm
+    let args = vec![
+        "c".into(),
+        "-sport".into(),
+        "soccer".into(),
+        "practice".into(),
+        "tomorrow".into(),
+        "at".into(),
+        "6pm".into(),
+    ];
+    let res = check_calendar_shortcut(&args, &config);
+    assert_eq!(
+        res,
+        Some(CalendarAction::AddEvent {
+            calendar_id: "sport".to_string(),
+            text: "soccer practice tomorrow at 6pm".to_string(),
+        })
+    );
+
+    // c add -work gym workout
+    let args = vec!["c".into(), "add".into(), "-work".into(), "gym".into(), "workout".into()];
+    let res = check_calendar_shortcut(&args, &config);
+    assert_eq!(
+        res,
+        Some(CalendarAction::AddEvent {
+            calendar_id: "work".to_string(),
+            text: "gym workout".to_string(),
+        })
+    );
+}
+
+#[test]
+fn test_calendar_shortcut_views() {
+    use calres::cli::{check_calendar_shortcut, CalendarAction};
+    use calres::config::{CalendarConfig, CalendarType, Config};
+
+    let config = Config {
+        default_calendar: "default".to_string(),
+        time_format_24h: true,
+        week_start_monday: true,
+        timeline_start_hour: 8,
+        timeline_end_hour: 22,
+        calendars: vec![CalendarConfig {
+            id: "work".to_string(),
+            name: "work".to_string(),
+            color: "white".to_string(),
+            calendar_type: CalendarType::Google,
+            url: Some("work@example.com".to_string()),
+            user: None,
+            auth_service: None,
+            client_id: None,
+            read_only: false,
+        }],
+    };
+
+    // c -work
+    let args = vec!["c".into(), "-work".into()];
+    let res = check_calendar_shortcut(&args, &config);
+    assert_eq!(res, Some(CalendarAction::ShowToday("work".to_string())));
+
+    // c -work -w
+    let args = vec!["c".into(), "-work".into(), "-w".into()];
+    let res = check_calendar_shortcut(&args, &config);
+    assert_eq!(res, Some(CalendarAction::ShowWeek("work".to_string())));
+}
+
+#[test]
+fn test_calendar_shortcut_reserved_flags_not_intercepted() {
+    use calres::cli::check_calendar_shortcut;
+    use calres::config::Config;
+
+    let config = Config::default();
+
+    // c -t
+    let args = vec!["c".into(), "-t".into()];
+    assert_eq!(check_calendar_shortcut(&args, &config), None);
+
+    // c -w
+    let args = vec!["c".into(), "-w".into()];
+    assert_eq!(check_calendar_shortcut(&args, &config), None);
+
+    // c --help
+    let args = vec!["c".into(), "--help".into()];
+    assert_eq!(check_calendar_shortcut(&args, &config), None);
+
+    // c (no args)
+    let args = vec!["c".into()];
+    assert_eq!(check_calendar_shortcut(&args, &config), None);
+
+    // c "Dinner tomorrow"
+    let args = vec!["c".into(), "Dinner tomorrow".into()];
+    assert_eq!(check_calendar_shortcut(&args, &config), None);
+}

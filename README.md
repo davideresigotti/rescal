@@ -10,6 +10,7 @@ An ultra-fast, keyboard-driven terminal calendar (CLI + TUI) written in Rust, de
   - `c -t` / `c --today`: Dumps today's agenda cleanly to stdout and exits instantly.
   - `c -w` / `c --week`: Dumps this week's agenda to stdout.
   - `c "Dinner tomorrow at 8pm"`: Fast natural-language event creation.
+  - `c -work gym workout`: Quick event creation targeting a specific calendar (e.g., `-work`, `-sport`, `-university`).
   - `c add -d 2026-09-08 -t 14:00 -dur 1h "Architecture Review"`: Concise flag-driven event creation.
 - **Vim-Ergonomic Interactive TUI**:
   - Simply run `c`, `cal`, or `calres`.

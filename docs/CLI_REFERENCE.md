@@ -40,6 +40,27 @@ calres "Doctor's appointment next Friday at 15:30 45m"
 calres "Dinner with friends at 20:00 for 2 hours"
 ```
 
+### Quick Calendar Selection (`-<calendar>`)
+Directly target any configured calendar using `-<calendar>` prefix followed by the event description:
+```bash
+# Adds "gym workout" to the "work" calendar today:
+c -work gym workout
+
+# Adds "soccer practice" to the "sport" calendar tomorrow at 7pm:
+c -sport soccer practice tomorrow at 7pm
+
+# Target university calendar:
+c -university exam next monday at 9am
+
+# Also supported with explicit add subcommand:
+c add -work gym workout
+
+# View a specific calendar's schedule:
+c -work        # today's events for work
+c -work -w     # this week's events for work
+```
+Events added to remote calendars (such as Google Calendar) are pushed to the remote API and automatically assigned remote UIDs.
+
 ### Flag-Driven Creation (`add`)
 ```bash
 calres add [OPTIONS] <TITLE>
