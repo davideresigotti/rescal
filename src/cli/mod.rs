@@ -183,7 +183,7 @@ impl CliRunner {
         Ok(())
     }
 
-    pub fn login(store: &mut Store) -> Result<()> {
+    pub fn login(store: &mut Store, cli_client_id: Option<&str>) -> Result<()> {
         use std::io::{self, BufRead, Write};
 
         println!("========================================");
@@ -206,39 +206,59 @@ impl CliRunner {
             println!();
             println!("Configuring Google Calendar synchronization...");
 
-            // Check if there's already a configured Google client_id in config
-            let existing_client_id = store
-                .config
-                .calendars
-                .iter()
-                .find(|c| c.calendar_type == crate::config::CalendarType::Google)
-                .and_then(|c| c.client_id.clone())
+            // Check if there's already a configured non-placeholder Google client_id
+            let existing_client_id = cli_client_id
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    store
+                        .config
+                        .calendars
+                        .iter()
+                        .find(|c| c.calendar_type == crate::config::CalendarType::Google)
+                        .and_then(|c| c.client_id.clone())
+                        .filter(|cid| cid != crate::sync::google::DEFAULT_CLIENT_ID && !cid.trim().is_empty())
+                })
                 .or_else(|| std::env::var("GOOGLE_CLIENT_ID").ok())
                 .or_else(|| std::env::var("CALRES_GOOGLE_CLIENT_ID").ok());
 
             let client_id = if let Some(cid) = existing_client_id {
-                cid
-            } else {
-                print!("Enter Google OAuth Client ID [press Enter for default]: ");
+                println!("Using configured Google Client ID: {}", cid);
+                print!("Press Enter to keep this ID or paste a new Client ID: ");
                 io::stdout().flush()?;
                 let mut cid_input = String::new();
                 stdin.lock().read_line(&mut cid_input)?;
                 let trimmed = cid_input.trim();
                 if trimmed.is_empty() {
+                    cid
+                } else {
+                    trimmed.to_string()
+                }
+            } else {
+                println!("A Google Cloud OAuth 2.0 Client ID is required for Google Calendar sync.");
+                println!("(Create one at: https://console.cloud.google.com -> Credentials -> OAuth client ID -> Desktop app)");
+                println!();
+                print!("Enter your Google OAuth Client ID: ");
+                io::stdout().flush()?;
+                let mut cid_input = String::new();
+                stdin.lock().read_line(&mut cid_input)?;
+                let trimmed = cid_input.trim();
+                if trimmed.is_empty() {
+                    println!("[!] Note: No Client ID entered; using demo placeholder.");
                     crate::sync::google::DEFAULT_CLIENT_ID.to_string()
                 } else {
                     trimmed.to_string()
                 }
             };
 
-            // Ensure google calendar entry exists in config
-            let has_google_cal = store
+            // Update or create google calendar entry in config
+            if let Some(cal) = store
                 .config
                 .calendars
-                .iter()
-                .any(|c| c.calendar_type == crate::config::CalendarType::Google);
-
-            if !has_google_cal {
+                .iter_mut()
+                .find(|c| c.calendar_type == crate::config::CalendarType::Google)
+            {
+                cal.client_id = Some(client_id.clone());
+            } else {
                 store.config.calendars.push(crate::config::CalendarConfig {
                     id: "google".to_string(),
                     name: "Google Calendar".to_string(),
@@ -250,9 +270,9 @@ impl CliRunner {
                     client_id: Some(client_id.clone()),
                     read_only: false,
                 });
-                let _ = store.config.save();
-                let _ = store.config.ensure_dirs();
             }
+            let _ = store.config.save();
+            let _ = store.config.ensure_dirs();
 
             let redirect_uri = crate::sync::google::DEFAULT_REDIRECT_URI;
             let auth_url = crate::sync::google::build_google_auth_url(&client_id, redirect_uri);

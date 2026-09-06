@@ -95,7 +95,11 @@ enum Commands {
     Sync,
 
     /// Log in to a calendar service (e.g. Google Calendar) to set up synchronization
-    Login,
+    Login {
+        /// Optional Google OAuth Client ID
+        #[arg(long = "client-id")]
+        client_id: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -116,8 +120,8 @@ fn main() -> Result<()> {
     // 3. Subcommand dispatch
     if let Some(cmd) = cli.command {
         match cmd {
-            Commands::Login => {
-                return CliRunner::login(&mut store);
+            Commands::Login { client_id } => {
+                return CliRunner::login(&mut store, client_id.as_deref());
             }
             Commands::Add {
                 title,
