@@ -187,4 +187,53 @@ fn test_edit_modal_lifecycle() {
     );
 }
 
+#[test]
+fn test_jump_today_nearest_event() {
+    use calres::store::ics::Event;
+    use chrono::{Duration, Local, NaiveDateTime};
+
+    let config = Config::default();
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+    let mut app = App::new(store);
+
+    let today = Local::now().date_naive();
+    let now = Local::now().time();
+
+    // Past event (e.g. 5 hours ago)
+    let past_start = now - Duration::hours(5);
+    let past_ev = Event::new(
+        "past".to_string(),
+        "default".to_string(),
+        "Past Event".to_string(),
+        NaiveDateTime::new(today, past_start),
+        NaiveDateTime::new(today, past_start + Duration::hours(1)),
+    );
+
+    // Near event (e.g. 10 minutes from now)
+    let near_start = now + Duration::minutes(10);
+    let near_ev = Event::new(
+        "near".to_string(),
+        "default".to_string(),
+        "Nearest Event".to_string(),
+        NaiveDateTime::new(today, near_start),
+        NaiveDateTime::new(today, near_start + Duration::hours(1)),
+    );
+
+    app.store.index.insert(past_ev);
+    app.store.index.insert(near_ev);
+
+    // Set selected date far in the future
+    app.selected_date = today + Duration::days(30);
+    app.selected_event_uid = None;
+
+    // Jump today
+    app.jump_today();
+
+    assert_eq!(app.selected_date, today);
+    assert_eq!(app.selected_event_uid, Some("near".to_string()));
+}
+
 

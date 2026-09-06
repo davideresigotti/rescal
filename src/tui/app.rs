@@ -66,7 +66,7 @@ impl App {
         let default_height = 48;
         let rph = crate::tui::layout::TimelineLayout::rows_per_hour(default_height);
         let scroll_row = (default_scroll_hour as u16) * rph;
-        Self {
+        let mut app = Self {
             store,
             view_mode: ViewMode::Week,
             selected_date: today,
@@ -77,7 +77,9 @@ impl App {
             modal: ModalState::None,
             status_message: None,
             running: true,
-        }
+        };
+        app.select_nearest_event_to_now();
+        app
     }
 
     #[inline]
@@ -160,8 +162,10 @@ impl App {
 
     pub fn jump_today(&mut self) {
         self.selected_date = Local::now().date_naive();
-        self.auto_select_event();
-        self.set_status("Jumped to Today");
+        self.select_nearest_event_to_now();
+        if self.selected_event_uid.is_none() {
+            self.set_status("Jumped to Today (no events)");
+        }
     }
 
     pub fn next_day(&mut self) {
@@ -224,6 +228,56 @@ impl App {
         } else {
             self.selected_event_uid = Some(events[0].uid.clone());
         }
+        self.ensure_selected_event_visible();
+    }
+
+    /// Select the event on current selected_date closest to the current time, or center timeline around now
+    pub fn select_nearest_event_to_now(&mut self) {
+        let events = self.store.index.events_for_date(self.selected_date);
+        let now = Local::now().time();
+        let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
+
+        if events.is_empty() {
+            self.selected_event_uid = None;
+            let rph = self.rows_per_hour() as i64;
+            let now_row = ((now_mins * rph) / 60) as u16;
+            let max_scroll = self.total_rows().saturating_sub(self.visible_timeline_height);
+            self.scroll_row = now_row
+                .saturating_sub(self.visible_timeline_height / 3)
+                .min(max_scroll);
+            self.scroll_hour = (self.scroll_row / self.rows_per_hour().max(1)) as u32;
+            return;
+        }
+
+        let mut best_idx = 0;
+        let mut min_dist = i64::MAX;
+
+        for (idx, ev) in events.iter().enumerate() {
+            let start_mins = (ev.start.time().hour() as i64) * 60 + (ev.start.time().minute() as i64);
+            let end_mins = (ev.end.time().hour() as i64) * 60 + (ev.end.time().minute() as i64);
+
+            let dist = if now_mins < start_mins {
+                start_mins - now_mins
+            } else if now_mins > end_mins {
+                now_mins - end_mins
+            } else {
+                0 // Current ongoing event
+            };
+
+            if dist < min_dist {
+                min_dist = dist;
+                best_idx = idx;
+            }
+        }
+
+        let best_ev = events[best_idx];
+        self.selected_event_uid = Some(best_ev.uid.clone());
+        self.set_status(format!(
+            "Today: \"{}\" ({}-{})",
+            best_ev.summary,
+            best_ev.start.format("%H:%M"),
+            best_ev.end.format("%H:%M")
+        ));
         self.ensure_selected_event_visible();
     }
 
