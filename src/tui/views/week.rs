@@ -57,7 +57,7 @@ fn render_time_axis(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let lines = crate::tui::layout::TimelineLayout::build_timeline_lines(inner_area.height, app.scroll_row);
+    let lines = crate::tui::layout::TimelineLayout::build_timeline_lines(inner_area.height, app.scroll_row, app.rows_per_hour());
     let p = Paragraph::new(lines);
     f.render_widget(p, inner_area);
 }
@@ -113,13 +113,15 @@ fn render_day_column(
         &events,
         inner,
         app.scroll_row,
+        app.rows_per_hour(),
     );
 
     // If today, render subtle current time line indicator
     if is_today {
         let now = Local::now().time();
         let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
-        let now_row = (now_mins / 15) - (app.scroll_row as i64);
+        let rph = app.rows_per_hour() as i64;
+        let now_row = (now_mins * rph / 60) - (app.scroll_row as i64);
         let now_y = inner.y as i64 + now_row;
         if now_y >= inner.y as i64 && now_y < (inner.y + inner.height) as i64 {
             let line_rect = Rect {

@@ -85,7 +85,7 @@ fn render_single_day(
     let time_area = col_split[0];
     let events_area = col_split[1];
 
-    let time_lines = crate::tui::layout::TimelineLayout::build_timeline_lines(time_area.height, app.scroll_row);
+    let time_lines = crate::tui::layout::TimelineLayout::build_timeline_lines(time_area.height, app.scroll_row, app.rows_per_hour());
     f.render_widget(Paragraph::new(time_lines), time_area);
 
     // Render events list using TimelineLayout
@@ -94,13 +94,15 @@ fn render_single_day(
         &events,
         events_area,
         app.scroll_row,
+        app.rows_per_hour(),
     );
 
     // If today, render subtle current time line indicator
     if is_today {
         let now = Local::now().time();
         let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
-        let now_row = (now_mins / 15) - (app.scroll_row as i64);
+        let rph = app.rows_per_hour() as i64;
+        let now_row = (now_mins * rph / 60) - (app.scroll_row as i64);
         let now_y = events_area.y as i64 + now_row;
         if now_y >= events_area.y as i64 && now_y < (events_area.y + events_area.height) as i64 {
             let line_rect = Rect {

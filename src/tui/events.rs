@@ -186,11 +186,13 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 return;
             }
             KeyCode::Char('d') => {
-                app.scroll_down(16);
+                let step = app.rows_per_hour() * 4;
+                app.scroll_down(step);
                 return;
             }
             KeyCode::Char('u') => {
-                app.scroll_up(16);
+                let step = app.rows_per_hour() * 4;
+                app.scroll_up(step);
                 return;
             }
             KeyCode::Char('c') => {
@@ -291,10 +293,12 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             app.jump_today();
         }
         KeyCode::PageDown => {
-            app.scroll_down(16);
+            let step = app.rows_per_hour() * 4;
+            app.scroll_down(step);
         }
         KeyCode::PageUp => {
-            app.scroll_up(16);
+            let step = app.rows_per_hour() * 4;
+            app.scroll_up(step);
         }
         KeyCode::Char('g') => match app.view_mode {
             ViewMode::Month => {

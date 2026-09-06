@@ -63,7 +63,9 @@ impl App {
     pub fn new(store: Store) -> Self {
         let today = Local::now().date_naive();
         let default_scroll_hour = store.config.timeline_start_hour.min(23);
-        let scroll_row = (default_scroll_hour as u16) * 4;
+        let default_height = 48;
+        let rph = crate::tui::layout::TimelineLayout::rows_per_hour(default_height);
+        let scroll_row = (default_scroll_hour as u16) * rph;
         Self {
             store,
             view_mode: ViewMode::Week,
@@ -71,42 +73,69 @@ impl App {
             selected_event_uid: None,
             scroll_hour: default_scroll_hour,
             scroll_row,
-            visible_timeline_height: 48,
+            visible_timeline_height: default_height,
             modal: ModalState::None,
             status_message: None,
             running: true,
         }
     }
 
+    #[inline]
+    pub fn rows_per_hour(&self) -> u16 {
+        crate::tui::layout::TimelineLayout::rows_per_hour(self.visible_timeline_height)
+    }
+
+    #[inline]
+    pub fn total_rows(&self) -> u16 {
+        crate::tui::layout::TimelineLayout::total_rows(self.visible_timeline_height)
+    }
+
+    pub fn set_visible_timeline_height(&mut self, height: u16) {
+        if height == self.visible_timeline_height {
+            return;
+        }
+        let old_rph = self.rows_per_hour();
+        self.visible_timeline_height = height;
+        let new_rph = self.rows_per_hour();
+        if old_rph != new_rph && old_rph > 0 {
+            let hour_offset = self.scroll_row as f32 / old_rph as f32;
+            self.scroll_row = (hour_offset * new_rph as f32).round() as u16;
+        }
+        let max_scroll = self.total_rows().saturating_sub(self.visible_timeline_height);
+        self.scroll_row = self.scroll_row.min(max_scroll);
+        self.scroll_hour = (self.scroll_row / new_rph.max(1)) as u32;
+    }
+
     pub fn scroll_down(&mut self, rows: u16) {
-        let max_scroll = crate::tui::layout::TimelineLayout::TOTAL_ROWS.saturating_sub(self.visible_timeline_height);
+        let max_scroll = self.total_rows().saturating_sub(self.visible_timeline_height);
         self.scroll_row = (self.scroll_row + rows).min(max_scroll);
-        self.scroll_hour = (self.scroll_row / 4) as u32;
+        self.scroll_hour = (self.scroll_row / self.rows_per_hour().max(1)) as u32;
     }
 
     pub fn scroll_up(&mut self, rows: u16) {
         self.scroll_row = self.scroll_row.saturating_sub(rows);
-        self.scroll_hour = (self.scroll_row / 4) as u32;
+        self.scroll_hour = (self.scroll_row / self.rows_per_hour().max(1)) as u32;
     }
 
     pub fn ensure_selected_event_visible(&mut self) {
         if let Some(uid) = &self.selected_event_uid
             && let Some(ev) = self.store.index.get(uid)
         {
-            let start_mins = (ev.start.time().hour() as u16) * 60 + (ev.start.time().minute() as u16);
-            let dur_mins = ev.duration_minutes().max(15) as u16;
-            let start_row = start_mins / 15;
-            let dur_rows = (dur_mins / 15).max(2);
+            let rph = self.rows_per_hour() as i64;
+            let start_mins = (ev.start.time().hour() as i64) * 60 + (ev.start.time().minute() as i64);
+            let dur_mins = ev.duration_minutes().max(15);
+            let start_row = ((start_mins * rph) / 60) as u16;
+            let dur_rows = (((dur_mins * rph) / 60).max(2)) as u16;
             let end_row = start_row + dur_rows;
 
-            let max_scroll = crate::tui::layout::TimelineLayout::TOTAL_ROWS.saturating_sub(self.visible_timeline_height);
+            let max_scroll = self.total_rows().saturating_sub(self.visible_timeline_height);
 
             if start_row < self.scroll_row {
                 self.scroll_row = start_row.saturating_sub(1);
             } else if end_row > self.scroll_row + self.visible_timeline_height {
                 self.scroll_row = (end_row + 1).saturating_sub(self.visible_timeline_height).min(max_scroll);
             }
-            self.scroll_hour = (self.scroll_row / 4) as u32;
+            self.scroll_hour = (self.scroll_row / self.rows_per_hour().max(1)) as u32;
         }
     }
 

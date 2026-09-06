@@ -31,6 +31,10 @@ impl TuiApp {
         let mut terminal = Terminal::new(backend).context("Failed to create terminal backend")?;
         terminal.clear().context("Failed to clear terminal")?;
 
+        if let Ok(size) = terminal.size() {
+            app.set_visible_timeline_height(size.height.saturating_sub(6));
+        }
+
         let res = run_loop(&mut terminal, &mut app);
 
         // Always restore terminal state cleanly
@@ -55,7 +59,10 @@ fn run_loop(
 
     while app.running {
         if let Ok(size) = terminal.size() {
-            app.visible_timeline_height = size.height.saturating_sub(6);
+            let timeline_h = size.height.saturating_sub(6);
+            if timeline_h != app.visible_timeline_height {
+                app.set_visible_timeline_height(timeline_h);
+            }
         }
 
         terminal
