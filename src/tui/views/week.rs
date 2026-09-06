@@ -118,7 +118,8 @@ fn render_day_column(
     if is_today {
         let now = Local::now().time();
         let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
-        let time_row = (now_mins * inner.height as i64) / crate::tui::layout::TimelineLayout::TOTAL_MINUTES;
+        let rows_per_hour = (inner.height / 24).max(1);
+        let time_row = (now_mins * rows_per_hour as i64) / 60;
         let now_y = inner.y as i64 + time_row;
         if now_y >= inner.y as i64 && now_y < (inner.y + inner.height) as i64 {
             let line_rect = Rect {
@@ -156,48 +157,96 @@ fn render_day_column(
             Style::default().fg(Color::Cyan)
         };
 
-        let ev_block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(border_style);
-
-        f.render_widget(ev_block, item.rect);
-
-        let content_rect = Rect {
-            x: item.rect.x + 1,
-            y: item.rect.y,
-            width: item.rect.width.saturating_sub(2),
-            height: item.rect.height,
-        };
-
-        let time_str = if ev.all_day {
-            "All Day".to_string()
+        let title_style = if is_selected_event {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
         } else {
-            format!(
-                "{} - {}",
-                ev.start.format("%H:%M"),
-                ev.end.format("%H:%M")
-            )
+            Style::default().fg(Color::Cyan)
         };
 
-        let mut lines = vec![Line::from(Span::styled(
-            time_str,
-            Style::default().fg(Color::DarkGray),
-        ))];
+        let summary_style = if is_selected_event {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        };
 
-        if item.rect.height >= 2 {
-            lines.push(Line::from(Span::styled(
+        let time_header = format_event_time_header(ev, item.rect.width);
+
+        let mut ev_block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(border_style)
+            .title(Span::styled(time_header, title_style));
+
+        if item.rect.height <= 2 {
+            let summary_title = if item.rect.width >= 6 {
+                format!(" {} ", ev.summary)
+            } else {
+                ev.summary.clone()
+            };
+            ev_block = ev_block.title_bottom(Span::styled(summary_title, summary_style));
+            f.render_widget(ev_block, item.rect);
+        } else {
+            f.render_widget(ev_block, item.rect);
+
+            let inner_rect = Rect {
+                x: item.rect.x + 1,
+                y: item.rect.y + 1,
+                width: item.rect.width.saturating_sub(2),
+                height: item.rect.height.saturating_sub(2),
+            };
+
+            let mut lines = vec![Line::from(Span::styled(
                 ev.summary.clone(),
-                if is_selected_event {
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::White)
-                },
-            )));
-        }
+                summary_style,
+            ))];
 
-        let p = Paragraph::new(lines);
-        f.render_widget(p, content_rect);
+            if inner_rect.height >= 2 {
+                let dur_str = format!("({}m)", ev.duration_minutes());
+                let sub_text = if let Some(loc) = &ev.location {
+                    if !loc.is_empty() {
+                        format!("{} {}", loc, dur_str)
+                    } else {
+                        dur_str
+                    }
+                } else {
+                    dur_str
+                };
+                lines.push(Line::from(Span::styled(
+                    sub_text,
+                    if is_selected_event {
+                        Style::default().fg(Color::Yellow)
+                    } else {
+                        Style::default().fg(Color::DarkGray)
+                    },
+                )));
+            }
+
+            let p = Paragraph::new(lines);
+            f.render_widget(p, inner_rect);
+        }
+    }
+}
+
+fn format_event_time_header(ev: &crate::store::Event, width: u16) -> String {
+    if ev.all_day {
+        return " All Day ".to_string();
+    }
+    let start_str = ev.start.format("%H:%M");
+    let end_str = ev.end.format("%H:%M");
+    let avail = width.saturating_sub(2) as usize;
+
+    if avail >= 15 {
+        format!(" {} - {} ", start_str, end_str)
+    } else if avail >= 13 {
+        format!(" {}-{} ", start_str, end_str)
+    } else if avail >= 11 {
+        format!("{}-{}", start_str, end_str)
+    } else if avail >= 9 {
+        format!("{}+{}m", start_str, ev.duration_minutes())
+    } else {
+        format!("{}", start_str)
     }
 }

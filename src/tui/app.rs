@@ -260,8 +260,10 @@ impl App {
                 Ok(true) => {
                     if let Some(ev) = self.store.index.get(&uid) {
                         self.set_status(format!(
-                            "Resized \"{}\" to {}m",
+                            "Resized \"{}\": {}-{} ({}m)",
                             ev.summary,
+                            ev.start.format("%H:%M"),
+                            ev.end.format("%H:%M"),
                             ev.duration_minutes()
                         ));
                     }
