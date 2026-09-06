@@ -182,4 +182,108 @@ impl CliRunner {
         );
         Ok(())
     }
+
+    pub fn login(store: &mut Store) -> Result<()> {
+        use std::io::{self, BufRead, Write};
+
+        println!("========================================");
+        println!("       calres Calendar Login");
+        println!("========================================");
+        println!();
+        println!("Select calendar service to sync:");
+        println!("  1) Google Calendar");
+        println!("  2) CalDAV / Nextcloud (coming soon)");
+        println!();
+        print!("Enter choice [1]: ");
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+        let stdin = io::stdin();
+        stdin.lock().read_line(&mut input)?;
+        let choice = input.trim();
+
+        if choice.is_empty() || choice == "1" || choice.eq_ignore_ascii_case("google") {
+            println!();
+            println!("Configuring Google Calendar synchronization...");
+
+            // Check if there's already a configured Google client_id in config
+            let existing_client_id = store
+                .config
+                .calendars
+                .iter()
+                .find(|c| c.calendar_type == crate::config::CalendarType::Google)
+                .and_then(|c| c.client_id.clone())
+                .or_else(|| std::env::var("GOOGLE_CLIENT_ID").ok())
+                .or_else(|| std::env::var("CALRES_GOOGLE_CLIENT_ID").ok());
+
+            let client_id = if let Some(cid) = existing_client_id {
+                cid
+            } else {
+                print!("Enter Google OAuth Client ID [press Enter for default]: ");
+                io::stdout().flush()?;
+                let mut cid_input = String::new();
+                stdin.lock().read_line(&mut cid_input)?;
+                let trimmed = cid_input.trim();
+                if trimmed.is_empty() {
+                    crate::sync::google::DEFAULT_CLIENT_ID.to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            };
+
+            // Ensure google calendar entry exists in config
+            let has_google_cal = store
+                .config
+                .calendars
+                .iter()
+                .any(|c| c.calendar_type == crate::config::CalendarType::Google);
+
+            if !has_google_cal {
+                store.config.calendars.push(crate::config::CalendarConfig {
+                    id: "google".to_string(),
+                    name: "Google Calendar".to_string(),
+                    color: "green".to_string(),
+                    calendar_type: crate::config::CalendarType::Google,
+                    url: None,
+                    user: None,
+                    auth_service: Some("calres_google_oauth".to_string()),
+                    client_id: Some(client_id.clone()),
+                    read_only: false,
+                });
+                let _ = store.config.save();
+                let _ = store.config.ensure_dirs();
+            }
+
+            let redirect_uri = crate::sync::google::DEFAULT_REDIRECT_URI;
+            let auth_url = crate::sync::google::build_google_auth_url(&client_id, redirect_uri);
+
+            println!();
+            println!("Generated Google OAuth authorization link:");
+            println!("--------------------------------------------------------------------------------");
+            println!("{}", auth_url);
+            println!("--------------------------------------------------------------------------------");
+            println!();
+            println!("Opening link in your default browser to select Google account...");
+
+            match crate::sync::google::open_in_browser(&auth_url) {
+                Ok(()) => {
+                    println!("[✓] Browser opened successfully!");
+                    println!("Please select your Google account in the browser to authorize calendar sync.");
+                }
+                Err(_) => {
+                    println!("[!] Could not automatically open browser.");
+                    println!("Please copy and paste the link above into your web browser to select your account.");
+                }
+            }
+            println!();
+            Ok(())
+        } else if choice == "2" || choice.eq_ignore_ascii_case("caldav") {
+            println!();
+            println!("CalDAV support is coming soon! Please check back in a future release.");
+            Ok(())
+        } else {
+            println!("Invalid selection '{}'. Aborted.", choice);
+            Ok(())
+        }
+    }
 }

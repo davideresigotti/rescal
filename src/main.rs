@@ -93,6 +93,9 @@ enum Commands {
 
     /// Trigger remote calendar synchronization
     Sync,
+
+    /// Log in to a calendar service (e.g. Google Calendar) to set up synchronization
+    Login,
 }
 
 fn main() -> Result<()> {
@@ -113,6 +116,9 @@ fn main() -> Result<()> {
     // 3. Subcommand dispatch
     if let Some(cmd) = cli.command {
         match cmd {
+            Commands::Login => {
+                return CliRunner::login(&mut store);
+            }
             Commands::Add {
                 title,
                 date,

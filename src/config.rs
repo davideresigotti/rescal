@@ -61,6 +61,7 @@ impl Default for Config {
                 url: None,
                 user: None,
                 auth_service: None,
+                client_id: None,
                 read_only: false,
             }],
         }
@@ -78,6 +79,8 @@ pub struct CalendarConfig {
     pub url: Option<String>,
     pub user: Option<String>,
     pub auth_service: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
     #[serde(default)]
     pub read_only: bool,
 }

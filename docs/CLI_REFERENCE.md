@@ -76,7 +76,16 @@ Permanently removes the event `.ics` file from the local calendar.
 
 ---
 
-## 4. Remote Synchronization
+## 4. Calendar Authentication & Login
+
+```bash
+calres login
+```
+Interactively prompts for the calendar provider to sync with (e.g. Google Calendar). When Google is selected, generates a secure OAuth authorization link with account selection (`prompt=select_account`) and automatically launches your default web browser to select and authorize your Google account.
+
+---
+
+## 5. Remote Synchronization
 
 ```bash
 calres sync
@@ -85,7 +94,7 @@ Triggers a sync across all configured remote calendars (CalDAV / Google Calendar
 
 ---
 
-## 4. Interactive Mode
+## 6. Interactive Mode
 
 Running `calres` without command arguments launches the interactive TUI:
 ```bash
