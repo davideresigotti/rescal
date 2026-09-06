@@ -1,6 +1,6 @@
 use crate::store::ics::Event;
 use crate::store::Store;
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use std::time::{Duration as StdDuration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,9 @@ pub struct App {
     pub selected_event_uid: Option<String>,
     /// Scroll hour offset for vertical timeline (0..24)
     pub scroll_hour: u32,
+    /// Scroll row offset for vertical timeline (each row is 15 minutes, 0..96)
+    pub scroll_row: u16,
+    pub visible_timeline_height: u16,
     pub modal: ModalState,
     pub status_message: Option<(String, Instant)>,
     pub running: bool,
@@ -59,16 +62,51 @@ pub struct App {
 impl App {
     pub fn new(store: Store) -> Self {
         let today = Local::now().date_naive();
-        let default_scroll = store.config.timeline_start_hour.min(23);
+        let default_scroll_hour = store.config.timeline_start_hour.min(23);
+        let scroll_row = (default_scroll_hour as u16) * 4;
         Self {
             store,
             view_mode: ViewMode::Week,
             selected_date: today,
             selected_event_uid: None,
-            scroll_hour: default_scroll,
+            scroll_hour: default_scroll_hour,
+            scroll_row,
+            visible_timeline_height: 48,
             modal: ModalState::None,
             status_message: None,
             running: true,
+        }
+    }
+
+    pub fn scroll_down(&mut self, rows: u16) {
+        let max_scroll = crate::tui::layout::TimelineLayout::TOTAL_ROWS.saturating_sub(self.visible_timeline_height);
+        self.scroll_row = (self.scroll_row + rows).min(max_scroll);
+        self.scroll_hour = (self.scroll_row / 4) as u32;
+    }
+
+    pub fn scroll_up(&mut self, rows: u16) {
+        self.scroll_row = self.scroll_row.saturating_sub(rows);
+        self.scroll_hour = (self.scroll_row / 4) as u32;
+    }
+
+    pub fn ensure_selected_event_visible(&mut self) {
+        if let Some(uid) = &self.selected_event_uid
+            && let Some(ev) = self.store.index.get(uid)
+        {
+            let start_mins = (ev.start.time().hour() as u16) * 60 + (ev.start.time().minute() as u16);
+            let dur_mins = ev.duration_minutes().max(15) as u16;
+            let start_row = start_mins / 15;
+            let dur_rows = (dur_mins / 15).max(2);
+            let end_row = start_row + dur_rows;
+
+            let max_scroll = crate::tui::layout::TimelineLayout::TOTAL_ROWS.saturating_sub(self.visible_timeline_height);
+
+            if start_row < self.scroll_row {
+                self.scroll_row = start_row.saturating_sub(1);
+            } else if end_row > self.scroll_row + self.visible_timeline_height {
+                self.scroll_row = (end_row + 1).saturating_sub(self.visible_timeline_height).min(max_scroll);
+            }
+            self.scroll_hour = (self.scroll_row / 4) as u32;
         }
     }
 
@@ -145,18 +183,6 @@ impl App {
         self.auto_select_event();
     }
 
-    pub fn scroll_down(&mut self) {
-        if self.scroll_hour < 23 {
-            self.scroll_hour += 1;
-        }
-    }
-
-    pub fn scroll_up(&mut self) {
-        if self.scroll_hour > 0 {
-            self.scroll_hour -= 1;
-        }
-    }
-
     /// Automatically select the first event on the current date or keep valid selection
     pub fn auto_select_event(&mut self) {
         let events = self.store.index.events_for_date(self.selected_date);
@@ -169,6 +195,7 @@ impl App {
         } else {
             self.selected_event_uid = Some(events[0].uid.clone());
         }
+        self.ensure_selected_event_visible();
     }
 
     /// Select next event in current day list (moves strictly down between events on selected day, no wrap-around)
@@ -220,6 +247,7 @@ impl App {
                 ev.end.format("%H:%M")
             ));
         }
+        self.ensure_selected_event_visible();
     }
 
     /// Select previous event in current day list (moves strictly up between events on selected day, no wrap-around)
@@ -271,6 +299,7 @@ impl App {
                 ev.end.format("%H:%M")
             ));
         }
+        self.ensure_selected_event_visible();
     }
 
     /// Resize selected event duration by delta_minutes (15m increments, min 15m)
@@ -287,6 +316,7 @@ impl App {
                             ev.duration_minutes()
                         ));
                     }
+                    self.ensure_selected_event_visible();
                 }
                 Ok(false) => {
                     self.set_status("Cannot reduce duration below 15 minutes");
@@ -312,6 +342,7 @@ impl App {
                             ev.end.format("%H:%M")
                         ));
                     }
+                    self.ensure_selected_event_visible();
                 }
                 Ok(false) => {}
                 Err(e) => {

@@ -16,17 +16,6 @@ pub fn render_day_view(f: &mut Frame, app: &App, area: Rect) {
     let d_curr = sel;
     let d_next = sel + Duration::days(1);
 
-    // Snap view height to exact hour rows so day columns end cleanly right after 23:00
-    let available_inner_h = area.height.saturating_sub(2);
-    let rows_per_hour = (available_inner_h / 24).max(1);
-    let snapped_total_h = (24 * rows_per_hour + 2).min(area.height);
-    let view_area = Rect {
-        x: area.x,
-        y: area.y,
-        width: area.width,
-        height: snapped_total_h,
-    };
-
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -34,7 +23,7 @@ pub fn render_day_view(f: &mut Frame, app: &App, area: Rect) {
             Constraint::Ratio(1, 3),
             Constraint::Ratio(1, 3),
         ])
-        .split(view_area);
+        .split(area);
 
     render_single_day(f, app, columns[0], d_prev, d_prev == today, false);
     render_single_day(f, app, columns[1], d_curr, d_curr == today, true);
@@ -96,7 +85,7 @@ fn render_single_day(
     let time_area = col_split[0];
     let events_area = col_split[1];
 
-    let time_lines = crate::tui::layout::TimelineLayout::build_timeline_lines(time_area.height);
+    let time_lines = crate::tui::layout::TimelineLayout::build_timeline_lines(time_area.height, app.scroll_row);
     f.render_widget(Paragraph::new(time_lines), time_area);
 
     // Render events list using TimelineLayout
@@ -104,15 +93,15 @@ fn render_single_day(
     let positioned = crate::tui::layout::TimelineLayout::layout_day_events(
         &events,
         events_area,
+        app.scroll_row,
     );
 
     // If today, render subtle current time line indicator
     if is_today {
         let now = Local::now().time();
         let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
-        let rows_per_hour = (events_area.height / 24).max(1);
-        let time_row = (now_mins * rows_per_hour as i64) / 60;
-        let now_y = events_area.y as i64 + time_row;
+        let now_row = (now_mins / 15) - (app.scroll_row as i64);
+        let now_y = events_area.y as i64 + now_row;
         if now_y >= events_area.y as i64 && now_y < (events_area.y + events_area.height) as i64 {
             let line_rect = Rect {
                 x: events_area.x,

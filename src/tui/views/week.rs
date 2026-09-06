@@ -13,17 +13,6 @@ pub fn render_week_view(f: &mut Frame, app: &App, area: Rect) {
     let days_from_mon = app.selected_date.weekday().num_days_from_monday();
     let monday = app.selected_date - Duration::days(days_from_mon as i64);
 
-    // Snap view height to exact hour rows so day columns end cleanly right after 23:00
-    let available_inner_h = area.height.saturating_sub(2);
-    let rows_per_hour = (available_inner_h / 24).max(1);
-    let snapped_total_h = (24 * rows_per_hour + 2).min(area.height);
-    let view_area = Rect {
-        x: area.x,
-        y: area.y,
-        width: area.width,
-        height: snapped_total_h,
-    };
-
     // Timeline column + 7 day columns
     let col_constraints = vec![
         Constraint::Length(7), // Time axis
@@ -39,7 +28,7 @@ pub fn render_week_view(f: &mut Frame, app: &App, area: Rect) {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints(col_constraints)
-        .split(view_area);
+        .split(area);
 
     // Render Time Axis
     render_time_axis(f, app, columns[0]);
@@ -51,7 +40,7 @@ pub fn render_week_view(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn render_time_axis(f: &mut Frame, _app: &App, area: Rect) {
+fn render_time_axis(f: &mut Frame, app: &App, area: Rect) {
     let block = Block::default()
         .borders(Borders::RIGHT)
         .border_style(Style::default().fg(Color::DarkGray));
@@ -68,7 +57,7 @@ fn render_time_axis(f: &mut Frame, _app: &App, area: Rect) {
         return;
     }
 
-    let lines = crate::tui::layout::TimelineLayout::build_timeline_lines(inner_area.height);
+    let lines = crate::tui::layout::TimelineLayout::build_timeline_lines(inner_area.height, app.scroll_row);
     let p = Paragraph::new(lines);
     f.render_widget(p, inner_area);
 }
@@ -123,15 +112,15 @@ fn render_day_column(
     let positioned = crate::tui::layout::TimelineLayout::layout_day_events(
         &events,
         inner,
+        app.scroll_row,
     );
 
     // If today, render subtle current time line indicator
     if is_today {
         let now = Local::now().time();
         let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
-        let rows_per_hour = (inner.height / 24).max(1);
-        let time_row = (now_mins * rows_per_hour as i64) / 60;
-        let now_y = inner.y as i64 + time_row;
+        let now_row = (now_mins / 15) - (app.scroll_row as i64);
+        let now_y = inner.y as i64 + now_row;
         if now_y >= inner.y as i64 && now_y < (inner.y + inner.height) as i64 {
             let line_rect = Rect {
                 x: inner.x,

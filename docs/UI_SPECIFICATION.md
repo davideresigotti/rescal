@@ -44,13 +44,13 @@ Displays Monday through Sunday across 7 columns with a shared vertical hourly ti
 └────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Fixed Timeline & Full Window Height**: The vertical time axis on the left remains static (does not scroll). It automatically calculates its range from the configured start hour (e.g. 08:00) to fill the entire vertical height of the terminal window from top to bottom without dead space. `j`/`k` navigates directly between events on the selected day.
+> **Uniform 15-Minute Resolution & Full Window Height**: Each terminal row corresponds to strictly **15 minutes** (4 rows per hour: `:00`, `:15`, `:30`, `:45`), guaranteeing 100% symmetric hour gaps across the entire 24-hour timeline. The timeline adapts to the full height of the terminal window from top to bottom without dead voids, smoothly scrolling as focused events change (`Ctrl+d`/`Ctrl+u` also scroll by 4 hours). `j`/`k` navigates strictly between events on the selected day without wrapping around.
 
 ---
 
 ## 2. DAY View — 3-Column Vertical Timeline View
 
-Displays 3 consecutive days side-by-side (`Yesterday | Selected Day [Active] | Tomorrow`). Each day features a fixed vertical hourly timeline using the full available window height and rectangular event cards.
+Displays 3 consecutive days side-by-side (`Yesterday | Selected Day [Active] | Tomorrow`). Each day features a vertical hourly timeline with 15-minute row precision (4 rows per hour) using the full available window height and rectangular event cards.
 
 ```text
 ┌ calres ── Day View (3-Day Vertical) ───────────────────────── [06 Sep - 08 Sep 2026] ─ [1] ┐

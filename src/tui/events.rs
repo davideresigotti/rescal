@@ -185,6 +185,14 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 app.resize_selected_duration(-15);
                 return;
             }
+            KeyCode::Char('d') => {
+                app.scroll_down(16);
+                return;
+            }
+            KeyCode::Char('u') => {
+                app.scroll_up(16);
+                return;
+            }
             KeyCode::Char('c') => {
                 app.running = false;
                 return;
@@ -281,6 +289,12 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('t') => {
             app.jump_today();
+        }
+        KeyCode::PageDown => {
+            app.scroll_down(16);
+        }
+        KeyCode::PageUp => {
+            app.scroll_up(16);
         }
         KeyCode::Char('g') => match app.view_mode {
             ViewMode::Month => {

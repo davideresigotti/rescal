@@ -12,46 +12,61 @@ pub struct PositionedEvent<'a> {
 pub struct TimelineLayout;
 
 impl TimelineLayout {
+    pub const ROWS_PER_HOUR: u16 = 4; // Each terminal row is exactly 15 minutes!
+    pub const TOTAL_ROWS: u16 = 24 * Self::ROWS_PER_HOUR; // 96 rows
     pub const TOTAL_MINUTES: i64 = 1440; // 24 hours * 60 minutes
 
-    /// Builds the lines for the fixed 00:00 to 23:00 timeline.
-    /// Every hour has the EXACT same row spacing (100% symmetric):
-    /// - 1 row per hour if height < 48 (24 rows)
-    /// - 2 rows per hour if height >= 48 (48 rows)
-    /// - 3 rows per hour if height >= 72 (72 rows)
-    ///
-    /// Hours never repeat, and span strictly 00:00 to 23:00 with uniform gaps.
-    pub fn build_timeline_lines(height: u16) -> Vec<ratatui::text::Line<'static>> {
-        let rows_per_hour = (height / 24).max(1) as usize;
-        let mut lines = Vec::with_capacity(24 * rows_per_hour);
-
-        for h in 0..24 {
-            lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                format!("{:02}:00", h),
-                ratatui::style::Style::default().fg(ratatui::style::Color::DarkGray),
-            )));
-            for _ in 1..rows_per_hour {
-                lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
-                    "  ·",
-                    ratatui::style::Style::default().fg(ratatui::style::Color::Rgb(80, 80, 80)),
-                )));
+    /// Builds the lines for the timeline given visible height and scroll row offset.
+    /// Each row is EXACTLY 15 minutes.
+    /// Every hour has 4 rows: `HH:00`, `  ·` (:15), `  ·` (:30), `  ·` (:45).
+    /// All hour gaps are 100% identical!
+    pub fn build_timeline_lines(visible_height: u16, scroll_row: u16) -> Vec<ratatui::text::Line<'static>> {
+        let mut lines = Vec::with_capacity(visible_height as usize);
+        for i in 0..visible_height {
+            let row = scroll_row + i;
+            if row >= Self::TOTAL_ROWS {
+                lines.push(ratatui::text::Line::from(ratatui::text::Span::raw("   ")));
+                continue;
+            }
+            let hour = row / Self::ROWS_PER_HOUR;
+            let slot = row % Self::ROWS_PER_HOUR;
+            match slot {
+                0 => {
+                    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+                        format!("{:02}:00", hour),
+                        ratatui::style::Style::default().fg(ratatui::style::Color::DarkGray),
+                    )));
+                }
+                1 | 3 => {
+                    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+                        "  ·",
+                        ratatui::style::Style::default().fg(ratatui::style::Color::Rgb(70, 70, 70)),
+                    )));
+                }
+                2 => {
+                    lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+                        "  ·",
+                        ratatui::style::Style::default().fg(ratatui::style::Color::Rgb(95, 95, 95)),
+                    )));
+                }
+                _ => unreachable!(),
             }
         }
         lines
     }
 
-    /// Calculate Rect for each event within a day column mapped to the 00:00..24:00 timeline.
+    /// Calculate Rect for each event within a day column mapped to the 15-minute row timeline.
+    /// Each terminal row is exactly 15 minutes.
     /// Supports multi-event overlap clustering (columns split width).
     /// Guarantees minimum height of 2 rows so time and title are always clearly visible.
     pub fn layout_day_events<'a>(
         events: &[&'a Event],
         column_inner: Rect,
+        scroll_row: u16,
     ) -> Vec<PositionedEvent<'a>> {
         if events.is_empty() || column_inner.height == 0 || column_inner.width == 0 {
             return Vec::new();
         }
-
-        let rows_per_hour = (column_inner.height / 24).max(1);
 
         // Filter out all-day events
         let timed_events: Vec<&'a Event> = events.iter().copied().filter(|e| !e.all_day).collect();
@@ -82,13 +97,15 @@ impl TimelineLayout {
                 let start_mins = (ev.start.time().hour() as i64) * 60 + (ev.start.time().minute() as i64);
                 let dur_mins = ev.duration_minutes().max(15);
 
-                let row_offset = (start_mins * rows_per_hour as i64) / 60;
-                let height_rows = ((dur_mins * rows_per_hour as i64) / 60).max(2) as u16;
+                let start_row = start_mins / 15;
+                let dur_rows = (dur_mins / 15).max(1);
 
-                let y = column_inner.y as i64 + row_offset;
+                let rel_row = start_row - (scroll_row as i64);
+                let y = column_inner.y as i64 + rel_row;
                 let max_y = (column_inner.y + column_inner.height) as i64;
+                let height_rows = dur_rows.max(2) as u16;
 
-                let (clamped_y, clamped_h, is_visible) = if y >= max_y {
+                let (clamped_y, clamped_h, is_visible) = if y + (height_rows as i64) <= (column_inner.y as i64) || y >= max_y {
                     (column_inner.y, 0, false)
                 } else {
                     let top = y.max(column_inner.y as i64) as u16;
@@ -150,15 +167,16 @@ mod tests {
             x: 10,
             y: 5,
             width: 30,
-            height: 24,
+            height: 48,
         };
 
-        let positioned = TimelineLayout::layout_day_events(&[&ev1], col);
+        // At 8:00 (480 mins) with scroll_row 32 (8:00):
+        // rel_row = 32 - 32 = 0 -> y = col.y + 0 = 5
+        let positioned = TimelineLayout::layout_day_events(&[&ev1], col, 32);
         assert_eq!(positioned.len(), 1);
         assert!(positioned[0].is_visible);
-        // At 8:00 (480 mins) in height 24: row_offset = (480 * 24) / 1440 = 8
-        // col.y = 5 -> y = 5 + 8 = 13
-        assert_eq!(positioned[0].rect.y, 13);
+        assert_eq!(positioned[0].rect.y, 5);
+        assert_eq!(positioned[0].rect.height, 4); // 1h = 4 rows
     }
 
     #[test]
@@ -179,49 +197,37 @@ mod tests {
             height: 48,
         };
 
-        // At 8:00 in height 48: (480 * 48) / 1440 = 16
-        let positioned = TimelineLayout::layout_day_events(&[&ev1], col);
-        assert_eq!(positioned[0].rect.y, 16);
+        // At 8:00 in scroll_row 0: 480 / 15 = 32
+        let positioned = TimelineLayout::layout_day_events(&[&ev1], col, 0);
+        assert_eq!(positioned[0].rect.y, 32);
 
-        // Shift by 60 mins -> 9:00: (540 * 48) / 1440 = 18 (2 rows lower)
-        ev1.shift_time(60);
-        let positioned2 = TimelineLayout::layout_day_events(&[&ev1], col);
-        assert_eq!(positioned2[0].rect.y, 18);
+        // Shift by 15 mins -> 8:15 (495 / 15 = 33): exactly 1 row lower!
+        ev1.shift_time(15);
+        let positioned2 = TimelineLayout::layout_day_events(&[&ev1], col, 0);
+        assert_eq!(positioned2[0].rect.y, 33);
+
+        // Shift by 45 mins -> 9:00 (540 / 15 = 36): exactly 3 rows lower!
+        ev1.shift_time(45);
+        let positioned3 = TimelineLayout::layout_day_events(&[&ev1], col, 0);
+        assert_eq!(positioned3[0].rect.y, 36);
     }
 
     #[test]
     fn test_timeline_lines_00_to_23_no_repetition() {
-        // Height = 24: exactly 24 lines, 00:00 to 23:00
-        let lines_24 = TimelineLayout::build_timeline_lines(24);
-        assert_eq!(lines_24.len(), 24);
-        assert_eq!(lines_24[0].spans[0].content, "00:00");
-        assert_eq!(lines_24[23].spans[0].content, "23:00");
+        // Visible height = 48 lines starting from scroll_row 0 (00:00)
+        let lines_48 = TimelineLayout::build_timeline_lines(48, 0);
+        assert_eq!(lines_48.len(), 48);
+        assert_eq!(lines_48[0].spans[0].content, "00:00");
+        assert_eq!(lines_48[1].spans[0].content, "  ·"); // :15
+        assert_eq!(lines_48[2].spans[0].content, "  ·"); // :30
+        assert_eq!(lines_48[3].spans[0].content, "  ·"); // :45
+        assert_eq!(lines_48[4].spans[0].content, "01:00");
 
-        // Verify all 24 hours appear and no hour is repeated
-        let mut seen_hours = std::collections::HashSet::new();
-        for line in &lines_24 {
-            let s = line.spans[0].content.as_ref();
-            if s.ends_with(":00") {
-                let inserted = seen_hours.insert(s.to_string());
-                assert!(inserted, "Duplicate hour detected: {}", s);
-            }
-        }
-        assert_eq!(seen_hours.len(), 24);
-
-        // Height = 50: 48 lines (2 rows per hour), no hour repeated, starts at 00:00, ends at 23:00
-        let lines_50 = TimelineLayout::build_timeline_lines(50);
-        assert_eq!(lines_50.len(), 48);
-        assert_eq!(lines_50[0].spans[0].content, "00:00");
-        assert_eq!(lines_50[46].spans[0].content, "23:00");
-
-        let mut seen_50 = std::collections::HashSet::new();
-        for line in &lines_50 {
-            let s = line.spans[0].content.as_ref();
-            if s.ends_with(":00") {
-                let inserted = seen_50.insert(s.to_string());
-                assert!(inserted, "Duplicate hour detected in height 50: {}", s);
-            }
-        }
-        assert_eq!(seen_50.len(), 24);
+        // Full 96 lines from 00:00 to 23:45
+        let lines_96 = TimelineLayout::build_timeline_lines(96, 0);
+        assert_eq!(lines_96.len(), 96);
+        assert_eq!(lines_96[0].spans[0].content, "00:00");
+        assert_eq!(lines_96[92].spans[0].content, "23:00");
+        assert_eq!(lines_96[95].spans[0].content, "  ·");
     }
 }

@@ -54,6 +54,10 @@ fn run_loop(
     let tick_rate = Duration::from_millis(100);
 
     while app.running {
+        if let Ok(size) = terminal.size() {
+            app.visible_timeline_height = size.height.saturating_sub(6);
+        }
+
         terminal
             .draw(|f| render_ui(f, app))
             .map_err(|e| anyhow::anyhow!("Failed to render TUI frame: {}", e))?;
