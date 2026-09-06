@@ -118,8 +118,7 @@ fn render_day_column(
     if is_today {
         let now = Local::now().time();
         let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
-        let rows_per_hour = (inner.height / 24).max(1);
-        let time_row = (now_mins * rows_per_hour as i64) / 60;
+        let time_row = (now_mins * inner.height as i64) / crate::tui::layout::TimelineLayout::TOTAL_MINUTES;
         let now_y = inner.y as i64 + time_row;
         if now_y >= inner.y as i64 && now_y < (inner.y + inner.height) as i64 {
             let line_rect = Rect {

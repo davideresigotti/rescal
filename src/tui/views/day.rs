@@ -99,8 +99,7 @@ fn render_single_day(
     if is_today {
         let now = Local::now().time();
         let now_mins = (now.hour() as i64) * 60 + (now.minute() as i64);
-        let rows_per_hour = (events_area.height / 24).max(1);
-        let time_row = (now_mins * rows_per_hour as i64) / 60;
+        let time_row = (now_mins * events_area.height as i64) / crate::tui::layout::TimelineLayout::TOTAL_MINUTES;
         let now_y = events_area.y as i64 + time_row;
         if now_y >= events_area.y as i64 && now_y < (events_area.y + events_area.height) as i64 {
             let line_rect = Rect {
