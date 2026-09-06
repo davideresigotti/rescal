@@ -1,0 +1,53 @@
+# Keybindings Cheatsheet
+
+`calres` adopts Vim ergonomics for modal navigation, in-place timeline manipulations, and event management.
+
+---
+
+## 1. Global View Switching
+
+| Key | Action | Description |
+|-----|--------|-------------|
+| `1` | Day View | Switch to 3-column vertical timeline view (maintains active day) |
+| `2` | Week View | Switch to 7-column timeline view (maintains active day) |
+| `3` | Month View | Switch to month grid view with side preview |
+| `4` | Year View | Switch to 12 mini-month matrix view |
+
+---
+
+## 2. Navigation
+
+| Key | Action |
+|-----|--------|
+| `h` / `l` | Move left / right between days or columns |
+| `j` / `k` | Move down / up along timeline or event list |
+| `w` / `b` | Advance / rewind by interval (3 days in Day view, 1 week in Week view, 1 month in Month view) |
+| `t` | Jump cursor to Today |
+| `Enter` | Drill down (open day in Week or Month view) |
+| `Esc` / `q` | Exit modal, dismiss prompt, or quit application |
+
+---
+
+## 3. In-Place Event Manipulations
+
+| Key | Action | Effect |
+|-----|--------|--------|
+| `Shift+J` / `J` | Move Event Down | Shifts both `DTSTART` and `DTEND` forward by 15 minutes |
+| `Shift+K` / `K` | Move Event Up | Shifts both `DTSTART` and `DTEND` backward by 15 minutes |
+| `Shift+H` / `H` | Move Event Left | Shifts event to the previous day at the same time |
+| `Shift+L` / `L` | Move Event Right | Shifts event to the next day at the same time |
+| `Ctrl+j` | Extend Duration | Adds 15 minutes to `DTEND` (extends box downward) |
+| `Ctrl+k` | Shrink Duration | Subtracts 15 minutes from `DTEND` (minimum 15 minutes) |
+
+---
+
+## 4. Event Operations
+
+| Key | Action |
+|-----|--------|
+| `a` | Add new event (opens creation modal) |
+| `e` | Edit selected event (opens editing modal) |
+| `d` | Delete selected event (prompts confirmation) |
+| `/` | Open search / filter input |
+| `r` / `s` | Trigger background synchronization |
+| `?` | Toggle help overlay |

@@ -1,0 +1,448 @@
+use crate::store::ics::Event;
+use crate::store::Store;
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime};
+use std::time::{Duration as StdDuration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModalState {
+    None,
+    Help,
+    Search {
+        query: String,
+        selected_index: usize,
+    },
+    DeleteConfirm {
+        uid: String,
+        title: String,
+    },
+    AddEvent {
+        title: String,
+        date_str: String,
+        time_str: String,
+        duration_str: String,
+        location_str: String,
+        active_field: usize,
+    },
+    EditEvent {
+        uid: String,
+        title: String,
+        date_str: String,
+        time_str: String,
+        duration_str: String,
+        location_str: String,
+        active_field: usize,
+    },
+}
+
+pub struct App {
+    pub store: Store,
+    pub view_mode: ViewMode,
+    /// Canonical selected date globally preserved across all views
+    pub selected_date: NaiveDate,
+    /// Currently focused event UID
+    pub selected_event_uid: Option<String>,
+    /// Scroll hour offset for vertical timeline (0..24)
+    pub scroll_hour: u32,
+    pub modal: ModalState,
+    pub status_message: Option<(String, Instant)>,
+    pub running: bool,
+}
+
+impl App {
+    pub fn new(store: Store) -> Self {
+        let today = Local::now().date_naive();
+        let default_scroll = store.config.timeline_start_hour.min(23);
+        Self {
+            store,
+            view_mode: ViewMode::Week,
+            selected_date: today,
+            selected_event_uid: None,
+            scroll_hour: default_scroll,
+            modal: ModalState::None,
+            status_message: None,
+            running: true,
+        }
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_message = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn status(&self) -> Option<&str> {
+        if let Some((msg, created)) = &self.status_message
+            && created.elapsed() < StdDuration::from_secs(4)
+        {
+            return Some(msg);
+        }
+        None
+    }
+
+    pub fn switch_view(&mut self, mode: ViewMode) {
+        self.view_mode = mode;
+        // Keep selected_date invariant across view switches!
+        self.auto_select_event();
+    }
+
+    pub fn jump_today(&mut self) {
+        self.selected_date = Local::now().date_naive();
+        self.auto_select_event();
+        self.set_status("Jumped to Today");
+    }
+
+    pub fn next_day(&mut self) {
+        self.selected_date += Duration::days(1);
+        self.auto_select_event();
+    }
+
+    pub fn prev_day(&mut self) {
+        self.selected_date -= Duration::days(1);
+        self.auto_select_event();
+    }
+
+    pub fn next_interval(&mut self) {
+        match self.view_mode {
+            ViewMode::Day => self.selected_date += Duration::days(3),
+            ViewMode::Week => self.selected_date += Duration::days(7),
+            ViewMode::Month => {
+                let y = self.selected_date.year();
+                let m = self.selected_date.month();
+                let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+                self.selected_date = NaiveDate::from_ymd_opt(ny, nm, 1).unwrap_or(self.selected_date);
+            }
+            ViewMode::Year => {
+                let y = self.selected_date.year() + 1;
+                self.selected_date = NaiveDate::from_ymd_opt(y, self.selected_date.month(), 1)
+                    .unwrap_or(self.selected_date);
+            }
+        }
+        self.auto_select_event();
+    }
+
+    pub fn prev_interval(&mut self) {
+        match self.view_mode {
+            ViewMode::Day => self.selected_date -= Duration::days(3),
+            ViewMode::Week => self.selected_date -= Duration::days(7),
+            ViewMode::Month => {
+                let y = self.selected_date.year();
+                let m = self.selected_date.month();
+                let (py, pm) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+                self.selected_date = NaiveDate::from_ymd_opt(py, pm, 1).unwrap_or(self.selected_date);
+            }
+            ViewMode::Year => {
+                let y = self.selected_date.year() - 1;
+                self.selected_date = NaiveDate::from_ymd_opt(y, self.selected_date.month(), 1)
+                    .unwrap_or(self.selected_date);
+            }
+        }
+        self.auto_select_event();
+    }
+
+    pub fn scroll_down(&mut self) {
+        if self.scroll_hour < 23 {
+            self.scroll_hour += 1;
+        }
+    }
+
+    pub fn scroll_up(&mut self) {
+        if self.scroll_hour > 0 {
+            self.scroll_hour -= 1;
+        }
+    }
+
+    /// Automatically select the first event on the current date or keep valid selection
+    pub fn auto_select_event(&mut self) {
+        let events = self.store.index.events_for_date(self.selected_date);
+        if events.is_empty() {
+            self.selected_event_uid = None;
+        } else if let Some(uid) = &self.selected_event_uid {
+            if !events.iter().any(|e| &e.uid == uid) {
+                self.selected_event_uid = Some(events[0].uid.clone());
+            }
+        } else {
+            self.selected_event_uid = Some(events[0].uid.clone());
+        }
+    }
+
+    /// Select next event in current day list
+    pub fn select_next_event(&mut self) {
+        let events = self.store.index.events_for_date(self.selected_date);
+        if events.is_empty() {
+            self.selected_event_uid = None;
+            return;
+        }
+        if let Some(uid) = &self.selected_event_uid {
+            if let Some(idx) = events.iter().position(|e| &e.uid == uid) {
+                if idx + 1 < events.len() {
+                    self.selected_event_uid = Some(events[idx + 1].uid.clone());
+                }
+            } else {
+                self.selected_event_uid = Some(events[0].uid.clone());
+            }
+        } else {
+            self.selected_event_uid = Some(events[0].uid.clone());
+        }
+    }
+
+    /// Select previous event in current day list
+    pub fn select_prev_event(&mut self) {
+        let events = self.store.index.events_for_date(self.selected_date);
+        if events.is_empty() {
+            self.selected_event_uid = None;
+            return;
+        }
+        if let Some(uid) = &self.selected_event_uid {
+            if let Some(idx) = events.iter().position(|e| &e.uid == uid) {
+                if idx > 0 {
+                    self.selected_event_uid = Some(events[idx - 1].uid.clone());
+                }
+            } else {
+                self.selected_event_uid = Some(events[0].uid.clone());
+            }
+        } else {
+            self.selected_event_uid = Some(events[0].uid.clone());
+        }
+    }
+
+    /// Resize selected event duration by delta_minutes (15m increments, min 15m)
+    pub fn resize_selected_duration(&mut self, delta_minutes: i64) {
+        if let Some(uid) = self.selected_event_uid.clone() {
+            match self.store.resize_event_duration(&uid, delta_minutes) {
+                Ok(true) => {
+                    if let Some(ev) = self.store.index.get(&uid) {
+                        self.set_status(format!(
+                            "Resized \"{}\" to {}m",
+                            ev.summary,
+                            ev.duration_minutes()
+                        ));
+                    }
+                }
+                Ok(false) => {
+                    self.set_status("Cannot reduce duration below 15 minutes");
+                }
+                Err(e) => {
+                    self.set_status(format!("Error resizing event: {}", e));
+                }
+            }
+        }
+    }
+
+    /// Move event earlier/later by 15m (Shift+J / Shift+K)
+    pub fn shift_selected_time(&mut self, delta_minutes: i64) {
+        if let Some(uid) = self.selected_event_uid.clone() {
+            match self.store.shift_event_time(&uid, delta_minutes) {
+                Ok(true) => {
+                    if let Some(ev) = self.store.index.get(&uid) {
+                        self.selected_date = ev.start.date();
+                        self.set_status(format!(
+                            "Moved \"{}\" to {}-{}",
+                            ev.summary,
+                            ev.start.format("%H:%M"),
+                            ev.end.format("%H:%M")
+                        ));
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.set_status(format!("Error moving event: {}", e));
+                }
+            }
+        }
+    }
+
+    /// Shift event to previous/next day (Shift+H / Shift+L)
+    pub fn shift_selected_days(&mut self, delta_days: i64) {
+        if let Some(uid) = self.selected_event_uid.clone() {
+            match self.store.shift_event_days(&uid, delta_days) {
+                Ok(true) => {
+                    if let Some(ev) = self.store.index.get(&uid) {
+                        self.selected_date = ev.start.date();
+                        self.set_status(format!(
+                            "Shifted \"{}\" to {}",
+                            ev.summary,
+                            ev.start.format("%a %d %b")
+                        ));
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.set_status(format!("Error shifting event: {}", e));
+                }
+            }
+        }
+    }
+
+    /// Prompt to delete selected event
+    pub fn request_delete(&mut self) {
+        if let Some(uid) = &self.selected_event_uid
+            && let Some(ev) = self.store.index.get(uid)
+        {
+            self.modal = ModalState::DeleteConfirm {
+                uid: uid.clone(),
+                title: ev.summary.clone(),
+            };
+        }
+    }
+
+    /// Confirm delete event
+    pub fn confirm_delete(&mut self) {
+        if let ModalState::DeleteConfirm { uid, .. } = &self.modal {
+            if let Some(ev) = self.store.index.get(uid) {
+                let cal_id = ev.calendar_id.clone();
+                let _ = self.store.delete_event(uid, &cal_id);
+                self.set_status("Event deleted");
+            }
+            self.selected_event_uid = None;
+            self.auto_select_event();
+        }
+        self.modal = ModalState::None;
+    }
+
+    /// Open Add Event modal
+    pub fn open_add_modal(&mut self) {
+        let date_str = self.selected_date.format("%Y-%m-%d").to_string();
+        self.modal = ModalState::AddEvent {
+            title: String::new(),
+            date_str,
+            time_str: "10:00".to_string(),
+            duration_str: "1h".to_string(),
+            location_str: String::new(),
+            active_field: 0,
+        };
+    }
+
+    /// Save event from Add Event modal
+    pub fn save_add_modal(&mut self) {
+        if let ModalState::AddEvent {
+            title,
+            date_str,
+            time_str,
+            duration_str,
+            location_str,
+            ..
+        } = &self.modal
+        {
+            let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+                .unwrap_or(self.selected_date);
+            let time = NaiveTime::parse_from_str(time_str, "%H:%M")
+                .unwrap_or_else(|_| NaiveTime::from_hms_opt(10, 0, 0).unwrap_or_default());
+            let dur = crate::cli::parser::parse_duration(duration_str)
+                .unwrap_or_else(|_| Duration::hours(1));
+
+            let start = NaiveDateTime::new(date, time);
+            let end = start + dur;
+            let uid = uuid::Uuid::new_v4().to_string();
+            let cal_id = self.store.config.default_calendar.clone();
+
+            let event = Event {
+                uid: uid.clone(),
+                calendar_id: cal_id,
+                summary: if title.trim().is_empty() {
+                    "New Event".to_string()
+                } else {
+                    title.trim().to_string()
+                },
+                description: None,
+                location: if location_str.trim().is_empty() {
+                    None
+                } else {
+                    Some(location_str.trim().to_string())
+                },
+                start,
+                end,
+                all_day: false,
+                rrule: None,
+            };
+
+            let _ = self.store.add_event(event);
+            self.selected_date = date;
+            self.selected_event_uid = Some(uid);
+            self.set_status("Event created");
+        }
+        self.modal = ModalState::None;
+    }
+
+    /// Open Edit Event modal prefilled with selected event
+    pub fn open_edit_modal(&mut self) {
+        if let Some(uid) = &self.selected_event_uid
+            && let Some(ev) = self.store.index.get(uid)
+        {
+            let dur_mins = ev.duration_minutes();
+            let duration_str = if dur_mins % 60 == 0 {
+                format!("{}h", dur_mins / 60)
+            } else {
+                format!("{}m", dur_mins)
+            };
+
+            self.modal = ModalState::EditEvent {
+                uid: ev.uid.clone(),
+                title: ev.summary.clone(),
+                date_str: ev.start.format("%Y-%m-%d").to_string(),
+                time_str: ev.start.format("%H:%M").to_string(),
+                duration_str,
+                location_str: ev.location.clone().unwrap_or_default(),
+                active_field: 0,
+            };
+        } else {
+            self.set_status("No event selected to edit");
+        }
+    }
+
+    /// Save event from Edit Event modal
+    pub fn save_edit_modal(&mut self) {
+        if let ModalState::EditEvent {
+            uid,
+            title,
+            date_str,
+            time_str,
+            duration_str,
+            location_str,
+            ..
+        } = &self.modal
+            && let Some(existing) = self.store.index.get(uid)
+        {
+            let cal_id = existing.calendar_id.clone();
+            let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+                .unwrap_or_else(|_| existing.start.date());
+            let time = NaiveTime::parse_from_str(time_str, "%H:%M")
+                .unwrap_or_else(|_| existing.start.time());
+            let dur = crate::cli::parser::parse_duration(duration_str)
+                .unwrap_or_else(|_| existing.end - existing.start);
+
+            let start = NaiveDateTime::new(date, time);
+            let end = start + dur;
+
+            let updated = Event {
+                uid: uid.clone(),
+                calendar_id: cal_id,
+                summary: if title.trim().is_empty() {
+                    "Untitled Event".to_string()
+                } else {
+                    title.trim().to_string()
+                },
+                description: existing.description.clone(),
+                location: if location_str.trim().is_empty() {
+                    None
+                } else {
+                    Some(location_str.trim().to_string())
+                },
+                start,
+                end,
+                all_day: existing.all_day,
+                rrule: existing.rrule.clone(),
+            };
+
+            let _ = self.store.update_event(updated);
+            self.selected_date = date;
+            self.set_status("Event updated");
+        }
+        self.modal = ModalState::None;
+    }
+}

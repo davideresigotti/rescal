@@ -1,0 +1,356 @@
+use crate::tui::app::{App, ModalState, ViewMode};
+use chrono::Datelike;
+use crossterm::event::{self, Event as CrosstermEvent, KeyCode, KeyEvent, KeyModifiers};
+use std::time::Duration;
+
+pub enum AppEvent {
+    Input(KeyEvent),
+    Tick,
+}
+
+pub fn handle_event(app: &mut App, timeout: Duration) -> anyhow::Result<()> {
+    if event::poll(timeout)?
+        && let CrosstermEvent::Key(key) = event::read()?
+    {
+        handle_key(app, key);
+    }
+    Ok(())
+}
+
+pub fn handle_key(app: &mut App, key: KeyEvent) {
+    match &mut app.modal {
+        ModalState::Help => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
+                app.modal = ModalState::None;
+            }
+            _ => {}
+        },
+        ModalState::DeleteConfirm { .. } => match key.code {
+            KeyCode::Char('y') | KeyCode::Enter => {
+                app.confirm_delete();
+            }
+            KeyCode::Char('n') | KeyCode::Esc => {
+                app.modal = ModalState::None;
+            }
+            _ => {}
+        },
+        ModalState::Search {
+            query,
+            selected_index,
+        } => match key.code {
+            KeyCode::Esc => {
+                app.modal = ModalState::None;
+            }
+            KeyCode::Up => {
+                *selected_index = selected_index.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                *selected_index = selected_index.saturating_add(1);
+            }
+            KeyCode::Enter => {
+                let q_lower = query.to_lowercase();
+                let matches: Vec<_> = app
+                    .store
+                    .index
+                    .all_events()
+                    .into_iter()
+                    .filter(|e| {
+                        e.summary.to_lowercase().contains(&q_lower)
+                            || e.location
+                                .as_ref()
+                                .map(|l| l.to_lowercase().contains(&q_lower))
+                                .unwrap_or(false)
+                    })
+                    .collect();
+
+                if !matches.is_empty() {
+                    let idx = (*selected_index).min(matches.len() - 1);
+                    let target = matches[idx];
+                    app.selected_date = target.start.date();
+                    app.selected_event_uid = Some(target.uid.clone());
+                    app.set_status(format!("Focused: \"{}\"", target.summary));
+                }
+                app.modal = ModalState::None;
+            }
+            KeyCode::Backspace => {
+                query.pop();
+                *selected_index = 0;
+            }
+            KeyCode::Char(c) => {
+                query.push(c);
+                *selected_index = 0;
+            }
+            _ => {}
+        },
+        ModalState::AddEvent {
+            title,
+            date_str,
+            time_str,
+            duration_str,
+            location_str,
+            active_field,
+        } => match key.code {
+            KeyCode::Esc => {
+                app.modal = ModalState::None;
+            }
+            KeyCode::Enter => {
+                app.save_add_modal();
+            }
+            KeyCode::Tab => {
+                *active_field = (*active_field + 1) % 5;
+            }
+            KeyCode::BackTab => {
+                *active_field = if *active_field == 0 { 4 } else { *active_field - 1 };
+            }
+            KeyCode::Backspace => {
+                let target = match active_field {
+                    0 => title,
+                    1 => date_str,
+                    2 => time_str,
+                    3 => duration_str,
+                    _ => location_str,
+                };
+                target.pop();
+            }
+            KeyCode::Char(c) => {
+                let target = match active_field {
+                    0 => title,
+                    1 => date_str,
+                    2 => time_str,
+                    3 => duration_str,
+                    _ => location_str,
+                };
+                target.push(c);
+            }
+            _ => {}
+        },
+        ModalState::EditEvent {
+            title,
+            date_str,
+            time_str,
+            duration_str,
+            location_str,
+            active_field,
+            ..
+        } => match key.code {
+            KeyCode::Esc => {
+                app.modal = ModalState::None;
+            }
+            KeyCode::Enter => {
+                app.save_edit_modal();
+            }
+            KeyCode::Tab => {
+                *active_field = (*active_field + 1) % 5;
+            }
+            KeyCode::BackTab => {
+                *active_field = if *active_field == 0 { 4 } else { *active_field - 1 };
+            }
+            KeyCode::Backspace => {
+                let target = match active_field {
+                    0 => title,
+                    1 => date_str,
+                    2 => time_str,
+                    3 => duration_str,
+                    _ => location_str,
+                };
+                target.pop();
+            }
+            KeyCode::Char(c) => {
+                let target = match active_field {
+                    0 => title,
+                    1 => date_str,
+                    2 => time_str,
+                    3 => duration_str,
+                    _ => location_str,
+                };
+                target.push(c);
+            }
+            _ => {}
+        },
+        ModalState::None => {
+            handle_normal_mode(app, key);
+        }
+    }
+}
+
+fn handle_normal_mode(app: &mut App, key: KeyEvent) {
+    // Check Control key combinations
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('j') => {
+                app.resize_selected_duration(15);
+                return;
+            }
+            KeyCode::Char('k') => {
+                app.resize_selected_duration(-15);
+                return;
+            }
+            KeyCode::Char('c') => {
+                app.running = false;
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    // Check Shift key combinations or capital letters
+    if key.modifiers.contains(KeyModifiers::SHIFT) || matches!(key.code, KeyCode::Char('J' | 'K' | 'H' | 'L')) {
+        match key.code {
+            KeyCode::Char('J') => {
+                app.shift_selected_time(15);
+                return;
+            }
+            KeyCode::Char('K') => {
+                app.shift_selected_time(-15);
+                return;
+            }
+            KeyCode::Char('H') => {
+                app.shift_selected_days(-1);
+                return;
+            }
+            KeyCode::Char('L') => {
+                app.shift_selected_days(1);
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    // Normal single keys
+    match key.code {
+        KeyCode::Char('q') | KeyCode::Esc => {
+            app.running = false;
+        }
+        KeyCode::Char('1') => {
+            app.switch_view(ViewMode::Day);
+        }
+        KeyCode::Char('2') => {
+            app.switch_view(ViewMode::Week);
+        }
+        KeyCode::Char('3') => {
+            app.switch_view(ViewMode::Month);
+        }
+        KeyCode::Char('4') => {
+            app.switch_view(ViewMode::Year);
+        }
+        KeyCode::Char('h') | KeyCode::Left => match app.view_mode {
+            ViewMode::Year => {
+                app.selected_date -= chrono::Duration::days(30);
+                app.auto_select_event();
+            }
+            _ => app.prev_day(),
+        },
+        KeyCode::Char('l') | KeyCode::Right => match app.view_mode {
+            ViewMode::Year => {
+                app.selected_date += chrono::Duration::days(30);
+                app.auto_select_event();
+            }
+            _ => app.next_day(),
+        },
+        KeyCode::Char('j') | KeyCode::Down => match app.view_mode {
+            ViewMode::Month => {
+                app.selected_date += chrono::Duration::days(7);
+                app.auto_select_event();
+            }
+            ViewMode::Year => {
+                app.selected_date += chrono::Duration::days(90);
+                app.auto_select_event();
+            }
+            _ => {
+                app.select_next_event();
+                app.scroll_down();
+            }
+        },
+        KeyCode::Char('k') | KeyCode::Up => match app.view_mode {
+            ViewMode::Month => {
+                app.selected_date -= chrono::Duration::days(7);
+                app.auto_select_event();
+            }
+            ViewMode::Year => {
+                app.selected_date -= chrono::Duration::days(90);
+                app.auto_select_event();
+            }
+            _ => {
+                app.select_prev_event();
+                app.scroll_up();
+            }
+        },
+        KeyCode::Char('w') => {
+            app.next_interval();
+        }
+        KeyCode::Char('b') => {
+            app.prev_interval();
+        }
+        KeyCode::Char('t') => {
+            app.jump_today();
+        }
+        KeyCode::Char('g') => match app.view_mode {
+            ViewMode::Month => {
+                let y = app.selected_date.year();
+                let m = app.selected_date.month();
+                if let Some(first) = chrono::NaiveDate::from_ymd_opt(y, m, 1) {
+                    app.selected_date = first;
+                    app.auto_select_event();
+                }
+            }
+            ViewMode::Year => {
+                let y = app.selected_date.year();
+                if let Some(first) = chrono::NaiveDate::from_ymd_opt(y, 1, 1) {
+                    app.selected_date = first;
+                    app.auto_select_event();
+                }
+            }
+            _ => {
+                app.scroll_hour = 0;
+            }
+        },
+        KeyCode::Char('G') => match app.view_mode {
+            ViewMode::Month => {
+                let y = app.selected_date.year();
+                let m = app.selected_date.month();
+                let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+                if let Some(first_next) = chrono::NaiveDate::from_ymd_opt(ny, nm, 1) {
+                    app.selected_date = first_next - chrono::Duration::days(1);
+                    app.auto_select_event();
+                }
+            }
+            ViewMode::Year => {
+                let y = app.selected_date.year();
+                if let Some(last) = chrono::NaiveDate::from_ymd_opt(y, 12, 31) {
+                    app.selected_date = last;
+                    app.auto_select_event();
+                }
+            }
+            _ => {
+                app.scroll_hour = 16;
+            }
+        },
+        KeyCode::Enter => match app.view_mode {
+            ViewMode::Month => app.switch_view(ViewMode::Week),
+            ViewMode::Year => app.switch_view(ViewMode::Month),
+            _ => {}
+        },
+        KeyCode::Char('a') => {
+            app.open_add_modal();
+        }
+        KeyCode::Char('e') => {
+            app.open_edit_modal();
+        }
+        KeyCode::Char('d') => {
+            app.request_delete();
+        }
+        KeyCode::Char('/') => {
+            app.modal = ModalState::Search {
+                query: String::new(),
+                selected_index: 0,
+            };
+        }
+        KeyCode::Char('?') => {
+            app.modal = ModalState::Help;
+        }
+        KeyCode::Char('r') | KeyCode::Char('s') => {
+            app.set_status("Calendar synchronization triggered");
+        }
+        _ => {}
+    }
+}

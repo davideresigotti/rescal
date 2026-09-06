@@ -1,0 +1,378 @@
+use crate::tui::app::{App, ModalState, ViewMode};
+use crate::tui::views::{render_day_view, render_month_view, render_week_view, render_year_view};
+use ratatui::{
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph},
+    Frame,
+};
+
+pub fn render_ui(f: &mut Frame, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3), // Header & view selector
+            Constraint::Min(0),    // Main view
+            Constraint::Length(1), // Footer keybinding / status
+        ])
+        .split(f.area());
+
+    render_header(f, app, chunks[0]);
+
+    match app.view_mode {
+        ViewMode::Day => render_day_view(f, app, chunks[1]),
+        ViewMode::Week => render_week_view(f, app, chunks[1]),
+        ViewMode::Month => render_month_view(f, app, chunks[1]),
+        ViewMode::Year => render_year_view(f, app, chunks[1]),
+    }
+
+    render_footer(f, app, chunks[2]);
+
+    render_modals(f, app);
+}
+
+fn render_header(f: &mut Frame, app: &App, area: Rect) {
+    let tab_style = |mode: ViewMode| {
+        if app.view_mode == mode {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        }
+    };
+
+    let title_prefix = Span::styled(" calres ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+    let tabs = vec![
+        Span::raw(" ["),
+        Span::styled("1 Day (3-Col)", tab_style(ViewMode::Day)),
+        Span::raw("]  ["),
+        Span::styled("2 Week", tab_style(ViewMode::Week)),
+        Span::raw("]  ["),
+        Span::styled("3 Month", tab_style(ViewMode::Month)),
+        Span::raw("]  ["),
+        Span::styled("4 Year", tab_style(ViewMode::Year)),
+        Span::raw("]"),
+    ];
+
+    let header_line = Line::from([vec![title_prefix], tabs].concat());
+
+    let right_info = format!(
+        "< h  {}  l >",
+        app.selected_date.format("%a, %d %b %Y")
+    );
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title(header_line)
+        .title_alignment(Alignment::Left);
+
+    f.render_widget(block, area);
+
+    let right_area = Rect {
+        x: area.x + area.width.saturating_sub(right_info.len() as u16 + 3),
+        y: area.y + 1,
+        width: (right_info.len() + 2) as u16,
+        height: 1,
+    };
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            right_info,
+            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        )),
+        right_area,
+    );
+}
+
+fn render_footer(f: &mut Frame, app: &App, area: Rect) {
+    if let Some(msg) = app.status() {
+        let p = Paragraph::new(Span::styled(
+            format!(" ℹ {}", msg),
+            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ));
+        f.render_widget(p, area);
+        return;
+    }
+
+    let shortcuts = match app.view_mode {
+        ViewMode::Day => {
+            "[h/l] Day  [j/k] Scroll  [Shift+J/K] Move (15m)  [Ctrl+j/k] Dur (15m)  [a] Add  [d] Del  [q] Quit"
+        }
+        ViewMode::Week => {
+            "[j/k/h/l] Move  [Shift+J/K] Move (15m)  [Ctrl+j/k] Dur (15m)  [a] Add  [d] Del  [t] Today  [q] Quit"
+        }
+        ViewMode::Month => {
+            "[h/j/k/l] Move  [w/b] Prev/Next Mon  [Enter] Week  [a] Add  [d] Del  [t] Today  [q] Quit"
+        }
+        ViewMode::Year => {
+            "[h/j/k/l] Navigate  [w/b] Prev/Next Year  [Enter] Month  [q] Quit"
+        }
+    };
+
+    let p = Paragraph::new(Span::styled(
+        format!(" {}", shortcuts),
+        Style::default().fg(Color::DarkGray),
+    ));
+    f.render_widget(p, area);
+}
+
+fn render_modals(f: &mut Frame, app: &App) {
+    match &app.modal {
+        ModalState::None => {}
+        ModalState::Help => {
+            let area = centered_rect(60, 60, f.area());
+            f.render_widget(Clear, area);
+
+            let block = Block::default()
+                .title(" Help & Keybindings ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow));
+
+            let lines = vec![
+                Line::from(Span::styled("Navigation:", Style::default().add_modifier(Modifier::BOLD))),
+                Line::from("  1 / 2 / 3 / 4     - Switch Day / Week / Month / Year"),
+                Line::from("  h / j / k / l     - Move cursor / scroll"),
+                Line::from("  w / b             - Next / previous interval"),
+                Line::from("  t                 - Jump to today"),
+                Line::from(""),
+                Line::from(Span::styled("Event Manipulation:", Style::default().add_modifier(Modifier::BOLD))),
+                Line::from("  Shift+J / Shift+K - Move event down / up by 15m"),
+                Line::from("  Shift+H / Shift+L - Move event to prev / next day"),
+                Line::from("  Ctrl+j / Ctrl+k   - Extend / shrink duration (15m, min 15m)"),
+                Line::from("  a / d             - Add new event / Delete selected"),
+                Line::from(""),
+                Line::from(Span::styled("Press [Esc] or [q] to close this window", Style::default().fg(Color::DarkGray))),
+            ];
+
+            let p = Paragraph::new(lines).block(block);
+            f.render_widget(p, area);
+        }
+        ModalState::DeleteConfirm { title, .. } => {
+            let area = centered_rect(50, 20, f.area());
+            f.render_widget(Clear, area);
+
+            let block = Block::default()
+                .title(" Confirm Deletion ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Red));
+
+            let lines = vec![
+                Line::from("Are you sure you want to delete:"),
+                Line::from(Span::styled(
+                    format!("\"{}\"?", title),
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled("[y/Enter] Confirm    [n/Esc] Cancel", Style::default().fg(Color::White))),
+            ];
+
+            let p = Paragraph::new(lines).block(block);
+            f.render_widget(p, area);
+        }
+        ModalState::AddEvent {
+            title,
+            date_str,
+            time_str,
+            duration_str,
+            location_str,
+            active_field,
+        } => {
+            let area = centered_rect(55, 45, f.area());
+            f.render_widget(Clear, area);
+
+            let block = Block::default()
+                .title(" Add Event ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan));
+
+            let field_style = |idx: usize| {
+                if *active_field == idx {
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                }
+            };
+
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled("Title:     ", field_style(0)),
+                    Span::raw(format!("[ {} ]", title)),
+                ]),
+                Line::from(vec![
+                    Span::styled("Date:      ", field_style(1)),
+                    Span::raw(format!("[ {} ]", date_str)),
+                ]),
+                Line::from(vec![
+                    Span::styled("Time:      ", field_style(2)),
+                    Span::raw(format!("[ {} ]", time_str)),
+                ]),
+                Line::from(vec![
+                    Span::styled("Duration:  ", field_style(3)),
+                    Span::raw(format!("[ {} ]", duration_str)),
+                ]),
+                Line::from(vec![
+                    Span::styled("Location:  ", field_style(4)),
+                    Span::raw(format!("[ {} ]", location_str)),
+                ]),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "[Tab] Next field   [Enter] Save   [Esc] Cancel",
+                    Style::default().fg(Color::DarkGray),
+                )),
+            ];
+
+            let p = Paragraph::new(lines).block(block);
+            f.render_widget(p, area);
+        }
+        ModalState::EditEvent {
+            title,
+            date_str,
+            time_str,
+            duration_str,
+            location_str,
+            active_field,
+            ..
+        } => {
+            let area = centered_rect(55, 45, f.area());
+            f.render_widget(Clear, area);
+
+            let block = Block::default()
+                .title(" Edit Event ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow));
+
+            let field_style = |idx: usize| {
+                if *active_field == idx {
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                }
+            };
+
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled("Title:     ", field_style(0)),
+                    Span::raw(format!("[ {} ]", title)),
+                ]),
+                Line::from(vec![
+                    Span::styled("Date:      ", field_style(1)),
+                    Span::raw(format!("[ {} ]", date_str)),
+                ]),
+                Line::from(vec![
+                    Span::styled("Time:      ", field_style(2)),
+                    Span::raw(format!("[ {} ]", time_str)),
+                ]),
+                Line::from(vec![
+                    Span::styled("Duration:  ", field_style(3)),
+                    Span::raw(format!("[ {} ]", duration_str)),
+                ]),
+                Line::from(vec![
+                    Span::styled("Location:  ", field_style(4)),
+                    Span::raw(format!("[ {} ]", location_str)),
+                ]),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "[Tab] Next field   [Enter] Save Changes   [Esc] Cancel",
+                    Style::default().fg(Color::DarkGray),
+                )),
+            ];
+
+            let p = Paragraph::new(lines).block(block);
+            f.render_widget(p, area);
+        }
+        ModalState::Search {
+            query,
+            selected_index,
+        } => {
+            let area = centered_rect(60, 50, f.area());
+            f.render_widget(Clear, area);
+
+            let block = Block::default()
+                .title(" Search Events ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan));
+
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::styled("Search: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                    Span::raw(query.clone()),
+                    Span::styled("█", Style::default().fg(Color::DarkGray)),
+                ]),
+                Line::from(Span::styled("─".repeat(area.width as usize - 4), Style::default().fg(Color::DarkGray))),
+            ];
+
+            let q_lower = query.to_lowercase();
+            let matches: Vec<_> = app
+                .store
+                .index
+                .all_events()
+                .into_iter()
+                .filter(|e| {
+                    query.is_empty()
+                        || e.summary.to_lowercase().contains(&q_lower)
+                        || e.location
+                            .as_ref()
+                            .map(|l| l.to_lowercase().contains(&q_lower))
+                            .unwrap_or(false)
+                })
+                .take(10)
+                .collect();
+
+            if matches.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "  No matching events found.",
+                    Style::default().fg(Color::DarkGray),
+                )));
+            } else {
+                for (i, ev) in matches.iter().enumerate() {
+                    let is_sel = i == *selected_index;
+                    let cursor = if is_sel { "> " } else { "  " };
+                    let style = if is_sel {
+                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Color::White)
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(cursor, style),
+                        Span::styled(
+                            format!("{:<10} {:<5} ", ev.start.format("%Y-%m-%d"), ev.start.format("%H:%M")),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::styled(ev.summary.clone(), style),
+                    ]));
+                }
+            }
+
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "[↑/↓] Navigate   [Enter] Jump to Event   [Esc] Close",
+                Style::default().fg(Color::DarkGray),
+            )));
+
+            let p = Paragraph::new(lines).block(block);
+            f.render_widget(p, area);
+        }
+    }
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
+}

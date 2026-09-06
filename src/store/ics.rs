@@ -1,0 +1,360 @@
+use anyhow::{anyhow, Context, Result};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub uid: String,
+    pub calendar_id: String,
+    pub summary: String,
+    pub description: Option<String>,
+    pub location: Option<String>,
+    pub start: NaiveDateTime,
+    pub end: NaiveDateTime,
+    pub all_day: bool,
+    pub rrule: Option<String>,
+}
+
+impl Event {
+    pub fn new(
+        uid: String,
+        calendar_id: String,
+        summary: String,
+        start: NaiveDateTime,
+        end: NaiveDateTime,
+    ) -> Self {
+        Self {
+            uid,
+            calendar_id,
+            summary,
+            description: None,
+            location: None,
+            start,
+            end,
+            all_day: false,
+            rrule: None,
+        }
+    }
+
+    pub fn duration_minutes(&self) -> i64 {
+        (self.end - self.start).num_minutes()
+    }
+
+    /// Modify duration by delta_minutes (e.g. +15 or -15).
+    /// Enforces minimum 15 minute duration.
+    /// Returns true if changed, false if rejected due to minimum duration.
+    pub fn resize_duration(&mut self, delta_minutes: i64) -> bool {
+        let new_end = self.end + Duration::minutes(delta_minutes);
+        if (new_end - self.start).num_minutes() >= 15 {
+            self.end = new_end;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Shift event earlier or later by delta_minutes (e.g. +15 or -15),
+    /// preserving the duration.
+    pub fn shift_time(&mut self, delta_minutes: i64) {
+        let dur = self.end - self.start;
+        self.start += Duration::minutes(delta_minutes);
+        self.end = self.start + dur;
+    }
+
+    /// Shift event to previous or next day by delta_days (e.g. -1 or +1),
+    /// preserving the time of day and duration.
+    pub fn shift_days(&mut self, delta_days: i64) {
+        let dur = self.end - self.start;
+        self.start += Duration::days(delta_days);
+        self.end = self.start + dur;
+    }
+
+    /// Checks if this event (or its recurrence rule) occurs on `target_date`.
+    pub fn occurs_on(&self, target_date: NaiveDate) -> bool {
+        let start_date = self.start.date();
+        let end_date = self.end.date();
+        if let Some(rrule_str) = &self.rrule
+            && let Some(rule) = crate::store::recurrence::RecurrenceRule::parse(rrule_str)
+            && rule.occurs_on(self.start, target_date)
+        {
+            return true;
+        }
+
+        if self.start == self.end {
+            start_date == target_date
+        } else if end_date > start_date && self.end.time() == NaiveTime::from_hms_opt(0, 0, 0).unwrap_or_default() {
+            (start_date..end_date).contains(&target_date)
+        } else {
+            start_date <= target_date && target_date <= end_date
+        }
+    }
+}
+
+pub struct IcsParser;
+
+impl IcsParser {
+    pub fn parse_file(path: &Path, calendar_id: &str) -> Result<Event> {
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read .ics file at {:?}", path))?;
+        Self::parse_str(&content, calendar_id)
+    }
+
+    pub fn parse_str(content: &str, calendar_id: &str) -> Result<Event> {
+        // Unfold lines as per RFC 5545: lines starting with space or tab continue previous line
+        let unfolded = unfold_lines(content);
+
+        let mut uid = None;
+        let mut summary = String::new();
+        let mut description = None;
+        let mut location = None;
+        let mut start = None;
+        let mut end = None;
+        let mut all_day = false;
+        let mut rrule = None;
+
+        let mut in_vevent = false;
+
+        for line in unfolded.lines() {
+            let line = line.trim();
+            if line.eq_ignore_ascii_case("BEGIN:VEVENT") {
+                in_vevent = true;
+                continue;
+            }
+            if line.eq_ignore_ascii_case("END:VEVENT") {
+                break;
+            }
+
+            if in_vevent
+                && let Some((key, val)) = split_prop(line)
+            {
+                let key_upper = key.to_ascii_uppercase();
+                if key_upper == "UID" {
+                    uid = Some(val.to_string());
+                } else if key_upper == "SUMMARY" {
+                    summary = unescape_ics_text(val);
+                } else if key_upper == "DESCRIPTION" {
+                    description = Some(unescape_ics_text(val));
+                } else if key_upper == "LOCATION" {
+                    location = Some(unescape_ics_text(val));
+                } else if key_upper == "RRULE" {
+                    rrule = Some(val.to_string());
+                } else if key_upper.starts_with("DTSTART") {
+                    let (dt, is_all_day) = parse_ics_datetime(val, key)?;
+                    start = Some(dt);
+                    all_day = is_all_day;
+                } else if key_upper.starts_with("DTEND") {
+                    let (dt, _) = parse_ics_datetime(val, key)?;
+                    end = Some(dt);
+                }
+            }
+        }
+
+        let uid = uid.ok_or_else(|| anyhow!("VEVENT missing UID"))?;
+        let start = start.ok_or_else(|| anyhow!("VEVENT missing DTSTART"))?;
+        let end = end.unwrap_or_else(|| {
+            if all_day {
+                start + Duration::days(1)
+            } else {
+                start + Duration::hours(1)
+            }
+        });
+
+        Ok(Event {
+            uid,
+            calendar_id: calendar_id.to_string(),
+            summary: if summary.is_empty() {
+                "Untitled Event".to_string()
+            } else {
+                summary
+            },
+            description,
+            location,
+            start,
+            end,
+            all_day,
+            rrule,
+        })
+    }
+
+    pub fn serialize_to_ics(event: &Event) -> String {
+        let now = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let dtstart = if event.all_day {
+            format!("DTSTART;VALUE=DATE:{}", event.start.format("%Y%m%d"))
+        } else {
+            format!("DTSTART:{}", event.start.format("%Y%m%dT%H%M%S"))
+        };
+
+        let dtend = if event.all_day {
+            format!("DTEND;VALUE=DATE:{}", event.end.format("%Y%m%d"))
+        } else {
+            format!("DTEND:{}", event.end.format("%Y%m%dT%H%M%S"))
+        };
+
+        let summary_escaped = escape_ics_text(&event.summary);
+        let desc_line = event
+            .description
+            .as_ref()
+            .map(|d| format!("DESCRIPTION:{}\r\n", escape_ics_text(d)))
+            .unwrap_or_default();
+        let loc_line = event
+            .location
+            .as_ref()
+            .map(|l| format!("LOCATION:{}\r\n", escape_ics_text(l)))
+            .unwrap_or_default();
+        let rrule_line = event
+            .rrule
+            .as_ref()
+            .map(|r| format!("RRULE:{}\r\n", r))
+            .unwrap_or_default();
+
+        format!(
+            "BEGIN:VCALENDAR\r\n\
+             VERSION:2.0\r\n\
+             PRODID:-//calres//calres terminal calendar//EN\r\n\
+             BEGIN:VEVENT\r\n\
+             UID:{}\r\n\
+             DTSTAMP:{}\r\n\
+             {}\r\n\
+             {}\r\n\
+             SUMMARY:{}\r\n\
+             {}{}{}\
+             STATUS:CONFIRMED\r\n\
+             END:VEVENT\r\n\
+             END:VCALENDAR\r\n",
+            event.uid, now, dtstart, dtend, summary_escaped, desc_line, loc_line, rrule_line
+        )
+    }
+
+    pub fn write_to_file(event: &Event, calendar_dir: &Path) -> Result<()> {
+        fs::create_dir_all(calendar_dir)
+            .with_context(|| format!("Failed to create calendar dir {:?}", calendar_dir))?;
+        let filename = format!("{}.ics", event.uid);
+        let file_path = calendar_dir.join(&filename);
+        let tmp_filename = format!(".tmp_{}.ics", event.uid);
+        let tmp_path = calendar_dir.join(&tmp_filename);
+        let ics_data = Self::serialize_to_ics(event);
+        fs::write(&tmp_path, ics_data)
+            .with_context(|| format!("Failed to write temporary event ics file {:?}", tmp_path))?;
+        fs::rename(&tmp_path, &file_path)
+            .with_context(|| format!("Failed to atomically rename {:?} to {:?}", tmp_path, file_path))?;
+        Ok(())
+    }
+
+    pub fn delete_file(uid: &str, calendar_dir: &Path) -> Result<()> {
+        let filename = format!("{}.ics", uid);
+        let file_path = calendar_dir.join(filename);
+        if file_path.exists() {
+            fs::remove_file(&file_path)
+                .with_context(|| format!("Failed to delete event ics file {:?}", file_path))?;
+        }
+        Ok(())
+    }
+}
+
+fn unfold_lines(content: &str) -> String {
+    let mut unfolded = String::with_capacity(content.len());
+    for line in content.lines() {
+        if (line.starts_with(' ') || line.starts_with('\t')) && !unfolded.is_empty() {
+            unfolded.push_str(&line[1..]);
+        } else {
+            if !unfolded.is_empty() {
+                unfolded.push('\n');
+            }
+            unfolded.push_str(line);
+        }
+    }
+    unfolded
+}
+
+fn split_prop(line: &str) -> Option<(&str, &str)> {
+    let colon_idx = line.find(':')?;
+    let key_part = &line[..colon_idx];
+    let val_part = &line[colon_idx + 1..];
+    Some((key_part, val_part))
+}
+
+fn parse_ics_datetime(val: &str, prop_header: &str) -> Result<(NaiveDateTime, bool)> {
+    let val = val.trim();
+    if prop_header.to_ascii_uppercase().contains("VALUE=DATE") || val.len() == 8 {
+        // YYYYMMDD
+        let date = NaiveDate::parse_from_str(val, "%Y%m%d")
+            .with_context(|| format!("Failed to parse date '{}'", val))?;
+        let time = NaiveTime::from_hms_opt(0, 0, 0).ok_or_else(|| anyhow!("Invalid time"))?;
+        return Ok((NaiveDateTime::new(date, time), true));
+    }
+
+    // Check if ends with 'Z' (UTC)
+    if let Some(trimmed) = val.strip_suffix('Z') {
+        if let Ok(dt) = NaiveDateTime::parse_from_str(trimmed, "%Y%m%dT%H%M%S") {
+            return Ok((dt, false));
+        }
+        if let Ok(dt) = DateTime::parse_from_rfc3339(val) {
+            return Ok((dt.naive_utc(), false));
+        }
+    }
+
+    // Local YYYYMMDDTHHMMSS
+    if let Ok(dt) = NaiveDateTime::parse_from_str(val, "%Y%m%dT%H%M%S") {
+        return Ok((dt, false));
+    }
+
+    // Try without seconds YYYYMMDDTHHMM
+    if let Ok(dt) = NaiveDateTime::parse_from_str(val, "%Y%m%dT%H%M") {
+        return Ok((dt, false));
+    }
+
+    Err(anyhow!("Unsupported ICS datetime format: '{}'", val))
+}
+
+fn escape_ics_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str(r"\\"),
+            ';' => out.push_str(r"\;"),
+            ',' => out.push_str(r"\,"),
+            '\n' => out.push_str(r"\n"),
+            '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_ics_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&next) = chars.peek() {
+                match next {
+                    'n' | 'N' => {
+                        chars.next();
+                        out.push('\n');
+                    }
+                    '\\' => {
+                        chars.next();
+                        out.push('\\');
+                    }
+                    ';' => {
+                        chars.next();
+                        out.push(';');
+                    }
+                    ',' => {
+                        chars.next();
+                        out.push(',');
+                    }
+                    _ => {
+                        out.push(c);
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

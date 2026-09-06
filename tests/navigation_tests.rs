@@ -1,0 +1,164 @@
+use calres::config::Config;
+use calres::store::Store;
+use calres::tui::app::{App, ViewMode};
+use chrono::NaiveDate;
+
+#[test]
+fn test_unified_date_cursor_invariant() {
+    let config = Config::default();
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    let target_date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    app.selected_date = target_date;
+
+    // Switch across all 4 views
+    app.switch_view(ViewMode::Month);
+    assert_eq!(app.selected_date, target_date);
+
+    app.switch_view(ViewMode::Week);
+    assert_eq!(app.selected_date, target_date);
+
+    app.switch_view(ViewMode::Day);
+    assert_eq!(app.selected_date, target_date);
+
+    app.switch_view(ViewMode::Year);
+    assert_eq!(app.selected_date, target_date);
+}
+
+#[test]
+fn test_day_navigation() {
+    let config = Config::default();
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    let start_date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    app.selected_date = start_date;
+
+    app.next_day();
+    assert_eq!(app.selected_date, NaiveDate::from_ymd_opt(2026, 9, 9).unwrap());
+
+    app.prev_day();
+    assert_eq!(app.selected_date, start_date);
+}
+
+#[test]
+fn test_interval_navigation() {
+    let config = Config::default();
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    let start_date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    app.selected_date = start_date;
+    app.view_mode = ViewMode::Week;
+
+    app.next_interval();
+    assert_eq!(app.selected_date, NaiveDate::from_ymd_opt(2026, 9, 15).unwrap());
+
+    app.prev_interval();
+    assert_eq!(app.selected_date, start_date);
+
+    app.view_mode = ViewMode::Month;
+    app.next_interval();
+    assert_eq!(app.selected_date, NaiveDate::from_ymd_opt(2026, 10, 1).unwrap());
+
+    app.prev_interval();
+    assert_eq!(app.selected_date, NaiveDate::from_ymd_opt(2026, 9, 1).unwrap());
+}
+
+#[test]
+fn test_timeline_vertical_scroll() {
+    let config = Config::default();
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    app.scroll_hour = 8;
+
+    app.scroll_down();
+    assert_eq!(app.scroll_hour, 9);
+
+    app.scroll_up();
+    assert_eq!(app.scroll_hour, 8);
+
+    // Test timeline jump top / bottom
+    app.scroll_hour = 0;
+    app.scroll_up();
+    assert_eq!(app.scroll_hour, 0);
+
+    app.scroll_hour = 23;
+    app.scroll_down();
+    assert_eq!(app.scroll_hour, 23);
+}
+
+#[test]
+fn test_edit_modal_lifecycle() {
+    use calres::store::ics::Event;
+    use calres::tui::app::ModalState;
+    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+
+    let config = Config::default();
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    let date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    let t_start = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+    let t_end = NaiveTime::from_hms_opt(11, 0, 0).unwrap();
+    let start = NaiveDateTime::new(date, t_start);
+    let end = NaiveDateTime::new(date, t_end);
+
+    let event = Event {
+        uid: "edit-test-1".to_string(),
+        calendar_id: "default".to_string(),
+        summary: "Original Title".to_string(),
+        description: None,
+        location: None,
+        start,
+        end,
+        all_day: false,
+        rrule: None,
+    };
+    app.store.index.insert(event);
+    app.selected_date = date;
+    app.selected_event_uid = Some("edit-test-1".to_string());
+
+    app.open_edit_modal();
+    if let ModalState::EditEvent { title, time_str, duration_str, .. } = &app.modal {
+        assert_eq!(title, "Original Title");
+        assert_eq!(time_str, "10:00");
+        assert_eq!(duration_str, "1h");
+    } else {
+        panic!("Expected ModalState::EditEvent");
+    }
+
+    // Update modal inputs
+    if let ModalState::EditEvent { title, duration_str, .. } = &mut app.modal {
+        *title = "Updated Title".to_string();
+        *duration_str = "1h30m".to_string();
+    }
+
+    app.save_edit_modal();
+
+    let updated = app.store.index.get("edit-test-1").unwrap();
+    assert_eq!(updated.summary, "Updated Title");
+    assert_eq!(
+        updated.end,
+        NaiveDateTime::new(date, NaiveTime::from_hms_opt(11, 30, 0).unwrap())
+    );
+}
+
+

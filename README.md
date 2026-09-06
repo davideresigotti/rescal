@@ -1,0 +1,74 @@
+# calres 📅⚡
+
+An ultra-fast, keyboard-driven terminal calendar (CLI + TUI) written in Rust, designed for Linux power users who live in tmux, Neovim, and the shell.
+
+---
+
+## Features
+
+- **Sub-10ms Instantaneous CLI**:
+  - `c -t` / `c --today`: Dumps today's agenda cleanly to stdout and exits instantly.
+  - `c -w` / `c --week`: Dumps this week's agenda to stdout.
+  - `c "Dinner tomorrow at 8pm"`: Fast natural-language event creation.
+  - `c add -d 2026-09-08 -t 14:00 -dur 1h "Architecture Review"`: Concise flag-driven event creation.
+- **Vim-Ergonomic Interactive TUI**:
+  - Simply run `c`, `cal`, or `calres`.
+  - **WEEK View** (Default): 7-column layout (Monday to Sunday) with shared vertical hourly timeline and distinct rectangular event boxes.
+  - **DAY View (3-Column Vertical)**: Side-by-side view (`Yesterday | Today/Selected [Focused] | Tomorrow`) with individual vertical timelines.
+  - **MONTH View**: Clean compact grid with subtle activity indicators and a side preview panel for the selected day's events.
+  - **YEAR View**: 3x4 mini-month matrix with yearly activity density badges.
+- **In-Place Event Manipulation**:
+  - `Shift+J` / `Shift+K`: Slide event down / up by 15 minutes in real-time.
+  - `Shift+H` / `Shift+L`: Move event to previous / next day.
+  - `Ctrl+j` / `Ctrl+k`: Increase / decrease duration by 15 minutes (minimum 15m).
+- **Unified Date Cursor**: Seamless view transitions (`1` for Day, `2` for Week, `3` for Month, `4` for Year) preserving the active date globally.
+- **Offline-First & RFC 5545 Compliant**: Local standard `.ics` files stored under `$XDG_DATA_HOME/calres/calendars/<calendar-id>/`.
+- **Background Calendar Sync**: CalDAV (Nextcloud, Fastmail) and Google Calendar sync decoupled from the CLI/TUI render loop.
+- **Strict XDG Base Directory Compliance** and secure credential handling.
+
+---
+
+## Quick Start
+
+### Building & Running
+
+```bash
+cargo build --release
+./target/release/calres --help
+```
+
+### Fast CLI Inspection
+
+```bash
+# Print today's events
+calres -t
+
+# Print this week's events
+calres -w
+
+# Add an event using natural language
+calres "Team Standup tomorrow at 10am"
+
+# Launch the interactive TUI
+calres
+```
+
+---
+
+## Documentation
+
+Exhaustive living documentation is available in the [`docs/`](docs/) directory:
+
+- [Architecture Guide](docs/ARCHITECTURE.md)
+- [UI Specification & ASCII Mockups](docs/UI_SPECIFICATION.md)
+- [CLI Reference Manual](docs/CLI_REFERENCE.md)
+- [Keybindings Cheatsheet](docs/KEYBINDINGS.md)
+- [Sync Providers Configuration](docs/SYNC_PROVIDERS.md)
+- [Local Storage Specification](docs/STORAGE_SPEC.md)
+- [Architecture Decision Records (ADRs)](docs/adr/)
+
+---
+
+## License
+
+MIT OR Apache-2.0

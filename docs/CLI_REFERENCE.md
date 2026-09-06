@@ -1,0 +1,93 @@
+# CLI Reference Manual
+
+`calres` provides both fast headless commands for terminal scripts and prompt workflows, and an interactive TUI.
+
+---
+
+## 1. Headless Read Commands
+
+Commands executed in headless mode do not enter raw terminal mode or write alternate screen sequences. Startup latency is guaranteed under 10ms.
+
+### Print Today's Schedule
+```bash
+calres -t
+calres --today
+```
+Outputs the events scheduled for today in chronological order.
+
+### Print This Week's Schedule
+```bash
+calres -w
+calres --week
+```
+Outputs Monday through Sunday's schedule grouped by date.
+
+### Print Specific Date or Range
+```bash
+calres list --from 2026-09-01 --to 2026-09-07
+calres list --date 2026-09-08
+```
+
+---
+
+## 2. Event Creation
+
+### Natural Language Creation
+If the first positional argument is a string that does not match a subcommand, `calres` parses it using the natural language date/time parser:
+```bash
+calres "Team Standup tomorrow at 10am"
+calres "Doctor's appointment next Friday at 15:30 45m"
+calres "Dinner with friends at 20:00 for 2 hours"
+```
+
+### Flag-Driven Creation (`add`)
+```bash
+calres add [OPTIONS] <TITLE>
+```
+
+#### Flags:
+- `-d, --date <YYYY-MM-DD>`: Date of the event (default: today).
+- `-t, --time <HH:MM>`: Start time (e.g., `14:00`, `2pm`).
+- `--dur, --duration <DURATION>`: Event duration, e.g., `30m`, `1h`, `1h30m` (default: `1h`).
+- `-c, --calendar <CALENDAR_ID>`: Destination calendar ID (default: default calendar in config).
+- `-l, --location <LOCATION>`: Optional location string.
+- `-m, --description <DESC>`: Optional description.
+
+**Example:**
+```bash
+calres add -d 2026-09-08 -t 14:00 --dur 1h "Architecture Review"
+```
+
+---
+
+## 3. Searching & Deletion
+
+### Search Events
+```bash
+calres search "Architecture"
+```
+Searches across all local calendars for matching summaries, locations, and descriptions.
+
+### Delete Event
+```bash
+calres delete <UID>
+```
+Permanently removes the event `.ics` file from the local calendar.
+
+---
+
+## 4. Remote Synchronization
+
+```bash
+calres sync
+```
+Triggers a sync across all configured remote calendars (CalDAV / Google Calendar) non-blockingly.
+
+---
+
+## 4. Interactive Mode
+
+Running `calres` without command arguments launches the interactive TUI:
+```bash
+calres
+```
