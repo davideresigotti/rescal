@@ -167,6 +167,22 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
         let token = tokens[i];
         let token_lower = token.to_lowercase();
 
+        if token_lower == "on" && i + 1 < tokens.len() {
+            let next_lower = tokens[i + 1].to_lowercase();
+            if next_lower == "today"
+                || next_lower == "tomorrow"
+                || next_lower == "yesterday"
+                || next_lower == "next"
+                || next_lower == "last"
+                || next_lower == "this"
+                || parse_weekday(&next_lower).is_some()
+                || NaiveDate::parse_from_str(tokens[i + 1], "%Y-%m-%d").is_ok()
+            {
+                i += 1;
+                continue;
+            }
+        }
+
         if token_lower == "today" {
             event_date = base_date;
             just_saw_date = true;
@@ -187,6 +203,75 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
             just_saw_date = true;
             i += 1;
             continue;
+        } else if token_lower == "last" && i + 1 < tokens.len() {
+            if let Some(weekday) = parse_weekday(&tokens[i + 1].to_lowercase()) {
+                let mut d = base_date - Duration::days(1);
+                while d.weekday() != weekday {
+                    d -= Duration::days(1);
+                }
+                event_date = d;
+                just_saw_date = true;
+                i += 2;
+                continue;
+            }
+        } else if token_lower.starts_with("last") && token_lower.len() > 4 {
+            let rest = token_lower.trim_start_matches("last").trim_start_matches('-');
+            if let Some(weekday) = parse_weekday(rest) {
+                let mut d = base_date - Duration::days(1);
+                while d.weekday() != weekday {
+                    d -= Duration::days(1);
+                }
+                event_date = d;
+                just_saw_date = true;
+                i += 1;
+                continue;
+            }
+        } else if token_lower == "next" && i + 1 < tokens.len() {
+            if let Some(weekday) = parse_weekday(&tokens[i + 1].to_lowercase()) {
+                let mut d = base_date + Duration::days(1);
+                while d.weekday() != weekday {
+                    d += Duration::days(1);
+                }
+                event_date = d;
+                just_saw_date = true;
+                i += 2;
+                continue;
+            }
+        } else if token_lower.starts_with("next") && token_lower.len() > 4 {
+            let rest = token_lower.trim_start_matches("next").trim_start_matches('-');
+            if let Some(weekday) = parse_weekday(rest) {
+                let mut d = base_date + Duration::days(1);
+                while d.weekday() != weekday {
+                    d += Duration::days(1);
+                }
+                event_date = d;
+                just_saw_date = true;
+                i += 1;
+                continue;
+            }
+        } else if token_lower == "this" && i + 1 < tokens.len() {
+            if let Some(weekday) = parse_weekday(&tokens[i + 1].to_lowercase()) {
+                let mut d = base_date;
+                while d.weekday() != weekday {
+                    d += Duration::days(1);
+                }
+                event_date = d;
+                just_saw_date = true;
+                i += 2;
+                continue;
+            }
+        } else if token_lower.starts_with("this") && token_lower.len() > 4 {
+            let rest = token_lower.trim_start_matches("this").trim_start_matches('-');
+            if let Some(weekday) = parse_weekday(rest) {
+                let mut d = base_date;
+                while d.weekday() != weekday {
+                    d += Duration::days(1);
+                }
+                event_date = d;
+                just_saw_date = true;
+                i += 1;
+                continue;
+            }
         } else if let Some(weekday) = parse_weekday(&token_lower) {
             let mut d = base_date + Duration::days(1);
             while d.weekday() != weekday {
@@ -259,11 +344,12 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
 }
 
 fn parse_weekday(s: &str) -> Option<chrono::Weekday> {
-    match s.trim_start_matches("next").trim() {
+    let clean = s.trim().trim_matches(|c: char| !c.is_alphabetic());
+    match clean {
         "monday" | "mon" => Some(chrono::Weekday::Mon),
-        "tuesday" | "tue" => Some(chrono::Weekday::Tue),
+        "tuesday" | "tue" | "tues" => Some(chrono::Weekday::Tue),
         "wednesday" | "wed" => Some(chrono::Weekday::Wed),
-        "thursday" | "thu" => Some(chrono::Weekday::Thu),
+        "thursday" | "thu" | "thur" | "thurs" => Some(chrono::Weekday::Thu),
         "friday" | "fri" => Some(chrono::Weekday::Fri),
         "saturday" | "sat" => Some(chrono::Weekday::Sat),
         "sunday" | "sun" => Some(chrono::Weekday::Sun),

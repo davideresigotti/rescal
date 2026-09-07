@@ -22,10 +22,11 @@ EXAMPLES:
 
   3. Quick Natural Language Event Creation:
     calres \"Team Standup tomorrow at 10am\"
+    calres \"Sprint Planning next monday at 10\"
+    calres \"Gym workout last sat at 17\"
     calres \"test 2\" today at 17
-    calres \"Sprint Planning Friday 1430 for 1h30m\"
-    calres \"Gym workout today 1730\"
-    calres \"Dinner with Alice on 2026-09-10 at 20:00\"
+    calres \"Client call next mon 1430 for 1h\"
+    calres \"Dinner with Alice last saturday 20:00\"
     calres -work \"Architecture Review tomorrow at 14:00\"
 
   4. Explicit Flag Event Creation (add):
@@ -51,6 +52,11 @@ EXAMPLES:
   9. Provider Authentication & Setup:
     calres login                          Interactive login (Google Calendar / CalDAV)
     calres login --client-id <ID>         Provide Google OAuth Client ID directly
+
+SUPPORTED DATE FORMATS:
+  Relative days:     today, tomorrow, yesterday
+  Relative weekdays: next mon, next monday, last sat, last saturday, this fri
+  Specific dates:    2026-09-15, on 2026-09-15, on next monday
 
 SUPPORTED TIME FORMATS:
   Pure hours:        17, 9, at 17, at 9 (resolves to 17:00, 09:00)

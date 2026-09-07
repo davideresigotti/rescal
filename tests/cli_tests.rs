@@ -303,6 +303,55 @@ fn test_parse_natural_event_various_time_formats() {
 }
 
 #[test]
+fn test_parse_natural_event_relative_weekdays() {
+    // 2026-09-07 is Monday
+    let base_date = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+    assert_eq!(base_date.weekday(), chrono::Weekday::Mon);
+
+    // "Gym last sat at 17" -> Saturday 2026-09-05 at 17:00
+    let res = parse_natural_event("Gym last sat at 17", base_date).unwrap();
+    assert_eq!(res.summary, "Gym");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 5).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
+
+    // "Gym last saturday at 17" -> Saturday 2026-09-05 at 17:00
+    let res = parse_natural_event("Gym last saturday at 17", base_date).unwrap();
+    assert_eq!(res.summary, "Gym");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 5).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
+
+    // "Sprint planning next mon at 10" -> Monday 2026-09-14 at 10:00
+    let res = parse_natural_event("Sprint planning next mon at 10", base_date).unwrap();
+    assert_eq!(res.summary, "Sprint planning");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 14).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(10, 0, 0).unwrap());
+
+    // "Sprint planning next monday at 10" -> Monday 2026-09-14 at 10:00
+    let res = parse_natural_event("Sprint planning next monday at 10", base_date).unwrap();
+    assert_eq!(res.summary, "Sprint planning");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 14).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(10, 0, 0).unwrap());
+
+    // "Lunch on next mon 12:30" -> Monday 2026-09-14 at 12:30
+    let res = parse_natural_event("Lunch on next mon 12:30", base_date).unwrap();
+    assert_eq!(res.summary, "Lunch");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 14).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(12, 30, 0).unwrap());
+
+    // "Soccer on last sat 1530" -> Saturday 2026-09-05 at 15:30
+    let res = parse_natural_event("Soccer on last sat 1530", base_date).unwrap();
+    assert_eq!(res.summary, "Soccer");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 5).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(15, 30, 0).unwrap());
+
+    // "Review next tue at 14:00" -> Tuesday 2026-09-08 at 14:00
+    let res = parse_natural_event("Review next tue at 14:00", base_date).unwrap();
+    assert_eq!(res.summary, "Review");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 8).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(14, 0, 0).unwrap());
+}
+
+#[test]
 fn test_help_flag_includes_commands_and_examples() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_calres"))
         .arg("-h")

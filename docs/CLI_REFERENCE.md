@@ -57,8 +57,11 @@ calres list --date 2026-09-08
 If the first positional argument is a string that does not match a subcommand, `calres` parses it using the natural language date/time parser:
 ```bash
 calres "Team Standup tomorrow at 10am"
-calres "Doctor's appointment next Friday at 15:30 45m"
-calres "Dinner with friends at 20:00 for 2 hours"
+calres "Sprint Planning next monday at 10"
+calres "Gym workout last sat at 17"
+calres "Doctor appointment next mon 14:30 45m"
+calres "Dinner with friends last saturday at 20:00"
+calres "Lunch on next monday at 12:30"
 calres "test 2" today at 17
 calres "test 2" today at 1730
 calres "test 2" today at 17pm
@@ -66,9 +69,17 @@ calres "test 2" today at 5pm
 calres "test 2" today at 17:30
 ```
 
+#### Supported Date & Relative Weekday Formats:
+- **Relative days**: `today`, `tomorrow`, `yesterday`
+- **Past weekdays (`last`)**: `last sat`, `last saturday`, `last mon`, `last monday`, `last fri`, etc. (resolves to the most recent previous occurrence of that day).
+- **Future weekdays (`next`)**: `next mon`, `next monday`, `next sat`, `next saturday`, `next wed`, etc. (resolves to the next upcoming occurrence of that day).
+- **Current week weekdays (`this`)**: `this fri`, `this saturday`, `this mon`.
+- **Preposition support**: Works naturally with or without `on` (e.g. `on next monday at 10`, `on last sat at 17`).
+- **Standard ISO dates**: `2026-09-15`, `on 2026-09-15`.
+
 #### Supported Time Formats:
-- **Pure hour numbers**: `at 17` (17:00), `at 9` (09:00), `today 17`
-- **4-digit and 3-digit military/compact**: `1730` (17:30), `930` (09:30), `at 1730`
+- **Pure hour numbers**: `at 17` (17:00), `at 9` (09:00), `today 17`, `next mon 10`
+- **4-digit and 3-digit military/compact**: `1730` (17:30), `930` (09:30), `at 1730`, `last sat 1530`
 - **12h notation**: `5pm` (17:00), `10am` (10:00), `5:30pm` (17:30)
 - **24h with am/pm suffix**: `17pm` (17:00), `17:30pm` (17:30)
 - **Standard 24h format**: `17:30`, `09:00`, `9:30`

@@ -59,10 +59,12 @@ calres -work           # filtered for work calendar
 calres -w
 calres -work -w        # this week's events for work calendar
 
-# Add an event using natural language (supports flexible times like 17, 1730, 17pm, 5pm, 17:30)
+# Add an event using natural language (supports relative weekdays like last sat, next mon, flexible times like 17, 1730, 5pm)
 calres "Team Standup tomorrow at 10am"
+calres "Sprint Planning next monday at 10"
+calres "Gym workout last sat at 17"
 calres "test 2" today at 17
-calres -work "Project sync tomorrow 1730"
+calres -work "Project sync next mon 1730"
 
 # Add an event with explicit flags
 calres add "Architecture Review" -d 2026-09-08 -t 14:00 --dur 1h
