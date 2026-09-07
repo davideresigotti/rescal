@@ -87,6 +87,18 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
+    if app.is_yank_mode() {
+        let p = Paragraph::new(Span::styled(
+            " ⎘ YANK MODE: [h/l] Move Day  [j/k] Move Hour (whole view)  [p] Paste Event  [Esc] Cancel",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        ));
+        f.render_widget(p, area);
+        return;
+    }
+
     if let Some(msg) = app.status() {
         let p = Paragraph::new(Span::styled(
             format!(" ℹ {}", msg),
@@ -98,13 +110,13 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 
     let shortcuts = match app.view_mode {
         ViewMode::Day => {
-            "[h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [c] Copy  [e] Edit  [d] Del  [q] Quit"
+            "[h/l] Day  [j/k] Events  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [q] Quit"
         }
         ViewMode::Week => {
-            "[h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [c] Copy  [e] Edit  [d] Del  [t] Today  [q] Quit"
+            "[h/l] Day  [j/k] Events  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [t] Today  [q] Quit"
         }
         ViewMode::Month => {
-            "[h/j/k/l] Move  [w/b] Prev/Next Mon  [Enter] Week  [a] Add  [c] Copy  [e] Edit  [d] Del  [t] Today  [q] Quit"
+            "[h/j/k/l] Move  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [t] Today  [q] Quit"
         }
         ViewMode::Year => {
             "[h/j/k/l] Navigate  [w/b] Prev/Next Year  [Enter] Month  [q] Quit"
@@ -122,7 +134,7 @@ fn render_modals(f: &mut Frame, app: &App) {
     match &app.modal {
         ModalState::None => {}
         ModalState::Help => {
-            let area = centered_rect(65, 65, f.area());
+            let area = centered_rect(65, 68, f.area());
             f.render_widget(Clear, area);
 
             let block = Block::default()
@@ -139,11 +151,20 @@ fn render_modals(f: &mut Frame, app: &App) {
                 Line::from("  w / b             - Next / previous interval (week/month)"),
                 Line::from("  t                 - Jump cursor to today"),
                 Line::from(""),
-                Line::from(Span::styled("Event Manipulation:", Style::default().add_modifier(Modifier::BOLD))),
+                Line::from(Span::styled("Yank & Paste (Moving in Timeline):", Style::default().add_modifier(Modifier::BOLD))),
+                Line::from("  y                 - Yank (copy) selected event into clipboard (enters Yank Mode)"),
+                Line::from("  j / k (Yank Mode) - Move event preview hourly up/down across whole view"),
+                Line::from("  h / l (Yank Mode) - Move event preview across days"),
+                Line::from("  p                 - Paste yanked event at target day and hour"),
+                Line::from("  Esc (Yank Mode)   - Cancel yank placement"),
+                Line::from(""),
+                Line::from(Span::styled("Event Operations:", Style::default().add_modifier(Modifier::BOLD))),
+                Line::from("  d                 - Duplicate selected event (prefilled modal)"),
+                Line::from("  x / Del           - Delete selected event (prompts confirmation)"),
+                Line::from("  a / e             - Add event / Edit event"),
                 Line::from("  Shift+J / Shift+K - Move event later / earlier by 15m (in-place)"),
                 Line::from("  Shift+H / Shift+L - Move event to prev / next day"),
                 Line::from("  Ctrl+j / Ctrl+k   - Extend / shrink duration by 15m (min 15m)"),
-                Line::from("  a / c / e / d     - Add event / Copy event / Edit event / Delete event"),
                 Line::from(""),
                 Line::from(Span::styled("Press [Esc] or [q] to close this window", Style::default().fg(Color::DarkGray))),
             ];
@@ -193,15 +214,30 @@ fn render_modals(f: &mut Frame, app: &App) {
             active_field,
             field_pristine,
             ..
+        }
+        | ModalState::DuplicateEvent {
+            title,
+            date_str,
+            time_str,
+            end_time_str,
+            duration_str,
+            location_str,
+            active_field,
+            field_pristine,
+            ..
         } => {
-            let is_copy = matches!(app.modal, ModalState::CopyEvent { .. });
+            let (modal_title, border_color) = match app.modal {
+                ModalState::DuplicateEvent { .. } => (" Duplicate Event ", Color::Magenta),
+                ModalState::CopyEvent { .. } => (" Copy Event ", Color::Magenta),
+                _ => (" Add Event ", Color::Cyan),
+            };
             let area = centered_rect(60, 52, f.area());
             f.render_widget(Clear, area);
 
             let block = Block::default()
-                .title(if is_copy { " Copy Event " } else { " Add Event " })
+                .title(modal_title)
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(if is_copy { Color::Magenta } else { Color::Cyan }));
+                .border_style(Style::default().fg(border_color));
 
             let field_style = |idx: usize| {
                 if *active_field == idx {

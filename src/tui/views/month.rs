@@ -146,7 +146,54 @@ fn render_day_preview(f: &mut Frame, app: &App, area: Rect) {
     };
 
     let events = app.store.index.events_for_date(sel);
-    if events.is_empty() {
+    let mut cur_y = inner.y;
+
+    if let (Some(yanked), Some(paste_time)) = (&app.yanked_event, app.paste_cursor_time) {
+        if cur_y + 3 <= inner.y + inner.height {
+            let dur_mins = yanked.duration_minutes().max(15);
+            let end_time = paste_time + Duration::minutes(dur_mins);
+            let ghost_rect = Rect {
+                x: inner.x,
+                y: cur_y,
+                width: inner.width,
+                height: 3,
+            };
+            let ghost_block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .title(Span::styled(
+                    format!(
+                        " [PASTE 'p'] {}-{} ",
+                        paste_time.format("%H:%M"),
+                        end_time.format("%H:%M")
+                    ),
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            let p = Paragraph::new(vec![
+                Line::from(Span::styled(
+                    yanked.summary.clone(),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "Press 'p' to paste here",
+                    Style::default().fg(Color::Yellow),
+                )),
+            ])
+            .block(ghost_block);
+            f.render_widget(p, ghost_rect);
+            cur_y += 3;
+        }
+    }
+
+    if events.is_empty() && !app.is_yank_mode() {
         let p = Paragraph::new(Line::from(Span::styled(
             "No events scheduled.",
             Style::default().fg(Color::DarkGray),
@@ -155,7 +202,6 @@ fn render_day_preview(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let mut cur_y = inner.y;
     for ev in events {
         if cur_y + 3 > inner.y + inner.height {
             break;

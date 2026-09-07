@@ -80,10 +80,12 @@ TUI KEYBINDINGS SUMMARY:
   Event Resizing:    Ctrl+j / Ctrl+k: Increase / decrease duration by 15m
   Event Shifting:    Shift+J / Shift+K: Slide event earlier / later by 15m
                      Shift+H / Shift+L: Move event to previous / next day
-  Actions:           a: Add event modal    c: Copy selected event
-                     e: Edit selected event modal
-                     d: Delete event       /: Search events
-                     ?: Help modal         q: Quit";
+  Yank & Paste:      y: Yank event (enters Yank Mode for hourly movement)
+                     j / k (in Yank Mode): Move event hourly up / down (whole view)
+                     p: Paste yanked event at target date & hour
+  Actions:           d / c: Duplicate event modal  x: Delete event
+                     a: Add event modal            e: Edit selected event modal
+                     /: Search events              ?: Help modal  q: Quit";
 
 #[derive(Parser, Debug)]
 #[command(

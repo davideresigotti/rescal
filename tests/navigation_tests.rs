@@ -411,11 +411,21 @@ fn test_copy_event_modal_and_c_key() {
     // Switch selected day to date2 (e.g. tomorrow)
     app.selected_date = date2;
 
-    // Press 'c' key in normal mode to copy the event
-    handle_key(&mut app, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::empty()));
+    // Press 'c' or 'd' key in normal mode to duplicate the event
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('d'), KeyModifiers::empty()));
 
-    // Verify CopyEvent modal is opened
-    if let ModalState::CopyEvent {
+    // Verify DuplicateEvent modal is opened
+    if let ModalState::DuplicateEvent {
+        calendar_id,
+        title,
+        date_str,
+        time_str,
+        end_time_str,
+        duration_str,
+        location_str,
+        ..
+    }
+    | ModalState::CopyEvent {
         calendar_id,
         title,
         date_str,
@@ -434,10 +444,10 @@ fn test_copy_event_modal_and_c_key() {
         assert_eq!(duration_str, "1h30m");
         assert_eq!(location_str, "Meeting Room A");
     } else {
-        panic!("Expected ModalState::CopyEvent");
+        panic!("Expected ModalState::DuplicateEvent or CopyEvent");
     }
 
-    // Press Enter to confirm copy
+    // Press Enter to confirm duplicate
     handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()));
 
     // Verify modal is closed
@@ -456,6 +466,143 @@ fn test_copy_event_modal_and_c_key() {
     assert_eq!(events_day2[0].start, NaiveDateTime::new(date2, t_start));
     assert_eq!(events_day2[0].end, NaiveDateTime::new(date2, t_end));
     assert_eq!(events_day2[0].location, Some("Meeting Room A".to_string()));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_yank_and_paste_with_hourly_movement() {
+    use calres::store::ics::Event;
+    use calres::tui::events::handle_key;
+    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut config = Config::default();
+    config.custom_data_dir = Some(tmp_dir.clone());
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    let date_mon = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(); // Monday
+    let t_start = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+    let t_end = NaiveTime::from_hms_opt(11, 30, 0).unwrap(); // 1h30m
+    let start = NaiveDateTime::new(date_mon, t_start);
+    let end = NaiveDateTime::new(date_mon, t_end);
+
+    let original = Event {
+        uid: "architecture-review".to_string(),
+        calendar_id: "default".to_string(),
+        summary: "Architecture Review".to_string(),
+        description: None,
+        location: Some("Main Hall".to_string()),
+        start,
+        end,
+        all_day: false,
+        rrule: None,
+    };
+    app.store.index.insert(original);
+    app.selected_date = date_mon;
+    app.selected_event_uid = Some("architecture-review".to_string());
+
+    // 1. Press 'y' to Yank the event
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('y'), KeyModifiers::empty()));
+    assert!(app.is_yank_mode(), "App should be in Yank Mode after pressing 'y'");
+    assert_eq!(app.paste_cursor_time, Some(t_start));
+    assert_eq!(
+        app.yanked_event.as_ref().map(|e| e.summary.as_str()),
+        Some("Architecture Review")
+    );
+
+    // 2. Press 'j' twice: move down by 2 hours (10:00 -> 11:00 -> 12:00)
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::empty()));
+    assert_eq!(app.paste_cursor_time, Some(NaiveTime::from_hms_opt(11, 0, 0).unwrap()));
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::empty()));
+    assert_eq!(app.paste_cursor_time, Some(NaiveTime::from_hms_opt(12, 0, 0).unwrap()));
+
+    // 3. Press 'k' once: move up by 1 hour (12:00 -> 11:00)
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('k'), KeyModifiers::empty()));
+    assert_eq!(app.paste_cursor_time, Some(NaiveTime::from_hms_opt(11, 0, 0).unwrap()));
+
+    // 4. Press 'l' twice: move 2 days forward (Monday -> Tuesday -> Wednesday, 2026-09-09)
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('l'), KeyModifiers::empty()));
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('l'), KeyModifiers::empty()));
+    let date_wed = NaiveDate::from_ymd_opt(2026, 9, 9).unwrap();
+    assert_eq!(app.selected_date, date_wed);
+
+    // 5. Press 'p' to Paste
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('p'), KeyModifiers::empty()));
+    assert!(!app.is_yank_mode(), "App should exit Yank Mode after pasting");
+
+    // 6. Verify original event on Monday is still there
+    let mon_events = app.store.index.events_for_date(date_mon);
+    assert_eq!(mon_events.len(), 1);
+    assert_eq!(mon_events[0].uid, "architecture-review");
+
+    // 7. Verify pasted event on Wednesday from 11:00 to 12:30 (1h30m duration preserved)
+    let wed_events = app.store.index.events_for_date(date_wed);
+    assert_eq!(wed_events.len(), 1);
+    let pasted = wed_events[0];
+    assert_eq!(pasted.summary, "Architecture Review");
+    assert_eq!(pasted.location, Some("Main Hall".to_string()));
+    assert_ne!(pasted.uid, "architecture-review");
+    assert_eq!(pasted.start, NaiveDateTime::new(date_wed, NaiveTime::from_hms_opt(11, 0, 0).unwrap()));
+    assert_eq!(pasted.end, NaiveDateTime::new(date_wed, NaiveTime::from_hms_opt(12, 30, 0).unwrap()));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_x_delete_and_d_duplicate_keys() {
+    use calres::store::ics::Event;
+    use calres::tui::app::ModalState;
+    use calres::tui::events::handle_key;
+    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut config = Config::default();
+    config.custom_data_dir = Some(tmp_dir.clone());
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    let date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    let start = NaiveDateTime::new(date, NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+    let end = NaiveDateTime::new(date, NaiveTime::from_hms_opt(10, 0, 0).unwrap());
+
+    let ev = Event {
+        uid: "test-delete".to_string(),
+        calendar_id: "default".to_string(),
+        summary: "Delete Target".to_string(),
+        description: None,
+        location: None,
+        start,
+        end,
+        all_day: false,
+        rrule: None,
+    };
+    app.store.index.insert(ev);
+    app.selected_date = date;
+    app.selected_event_uid = Some("test-delete".to_string());
+
+    // Press 'x' to trigger delete confirmation
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('x'), KeyModifiers::empty()));
+    assert!(matches!(app.modal, ModalState::DeleteConfirm { .. }));
+
+    // Cancel deletion with Esc
+    handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()));
+    assert_eq!(app.modal, ModalState::None);
+
+    // Press 'd' to trigger duplicate modal
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('d'), KeyModifiers::empty()));
+    assert!(matches!(app.modal, ModalState::DuplicateEvent { .. } | ModalState::CopyEvent { .. }));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

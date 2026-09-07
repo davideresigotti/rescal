@@ -211,6 +211,85 @@ fn render_single_day(
             f.render_widget(p, inner_rect);
         }
     }
+
+    // Render interactive ghost preview when in Yank Mode on the focused day
+    if is_focused
+        && let (Some(yanked), Some(paste_time)) = (&app.yanked_event, app.paste_cursor_time)
+    {
+        let rph = app.rows_per_hour() as i64;
+        let start_mins = (paste_time.hour() as i64) * 60 + (paste_time.minute() as i64);
+        let dur_mins = yanked.duration_minutes().max(15);
+        let start_row = (start_mins * rph) / 60;
+        let dur_rows = ((dur_mins * rph) / 60).max(2);
+        let y_offset = start_row - (app.scroll_row as i64);
+        let end_row = y_offset + dur_rows;
+
+        if end_row > 0 && y_offset < events_area.height as i64 {
+            let clamped_y = y_offset.max(0) as u16;
+            let clamped_height = (dur_rows as u16)
+                .min(events_area.height.saturating_sub(clamped_y))
+                .max(2);
+
+            let ghost_rect = Rect {
+                x: events_area.x,
+                y: events_area.y + clamped_y,
+                width: events_area.width,
+                height: clamped_height,
+            };
+
+            let end_time = paste_time + Duration::minutes(dur_mins);
+            let time_header = format!(
+                " [PASTE 'p'] {}-{} ",
+                paste_time.format("%H:%M"),
+                end_time.format("%H:%M")
+            );
+
+            let ghost_block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .title(Span::styled(
+                    time_header,
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                ));
+
+            if ghost_rect.height <= 2 {
+                let ghost_block = ghost_block.title_bottom(Span::styled(
+                    format!(" {} ", yanked.summary),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                f.render_widget(ghost_block, ghost_rect);
+            } else {
+                f.render_widget(ghost_block, ghost_rect);
+                let text_rect = Rect {
+                    x: ghost_rect.x + 1,
+                    y: ghost_rect.y + 1,
+                    width: ghost_rect.width.saturating_sub(2),
+                    height: ghost_rect.height.saturating_sub(2),
+                };
+                let p = Paragraph::new(vec![
+                    Line::from(Span::styled(
+                        yanked.summary.clone(),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(Span::styled(
+                        "Press 'p' to place",
+                        Style::default().fg(Color::Yellow),
+                    )),
+                ]);
+                f.render_widget(p, text_rect);
+            }
+        }
+    }
 }
 
 fn format_event_time_header(ev: &crate::store::Event, width: u16) -> String {

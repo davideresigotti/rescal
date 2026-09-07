@@ -172,13 +172,24 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             active_field,
             field_pristine,
             ..
+        }
+        | ModalState::DuplicateEvent {
+            title,
+            date_str,
+            time_str,
+            end_time_str,
+            duration_str,
+            location_str,
+            active_field,
+            field_pristine,
+            ..
         } => match key.code {
             KeyCode::Esc => {
                 app.modal = ModalState::None;
             }
             KeyCode::Enter => {
                 normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
-                app.save_copy_modal();
+                app.save_duplicate_modal();
             }
             KeyCode::Tab => {
                 normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
@@ -301,6 +312,64 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_normal_mode(app: &mut App, key: KeyEvent) {
+    // Intercept keys when in Yank / Paste Mode (interactive timeline placement)
+    if app.is_yank_mode() {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                app.cancel_yank_mode();
+                return;
+            }
+            KeyCode::Char('p') | KeyCode::Enter => {
+                app.paste_yanked_event();
+                return;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                app.move_paste_cursor_hours(1);
+                return;
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                app.move_paste_cursor_hours(-1);
+                return;
+            }
+            KeyCode::Char('h') | KeyCode::Left => {
+                app.prev_day();
+                if let Some(t) = app.paste_cursor_time {
+                    app.ensure_time_visible(t);
+                }
+                return;
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                app.next_day();
+                if let Some(t) = app.paste_cursor_time {
+                    app.ensure_time_visible(t);
+                }
+                return;
+            }
+            KeyCode::Char('w') => {
+                app.next_interval();
+                if let Some(t) = app.paste_cursor_time {
+                    app.ensure_time_visible(t);
+                }
+                return;
+            }
+            KeyCode::Char('b') => {
+                app.prev_interval();
+                if let Some(t) = app.paste_cursor_time {
+                    app.ensure_time_visible(t);
+                }
+                return;
+            }
+            KeyCode::Char('t') => {
+                app.jump_today();
+                if let Some(t) = app.paste_cursor_time {
+                    app.ensure_time_visible(t);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+
     // Check Control key combinations
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
@@ -492,13 +561,22 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         KeyCode::Char('a') => {
             app.open_add_modal();
         }
+        KeyCode::Char('y') => {
+            app.yank_selected_event();
+        }
+        KeyCode::Char('p') => {
+            app.paste_yanked_event();
+        }
+        KeyCode::Char('d') => {
+            app.open_duplicate_modal();
+        }
         KeyCode::Char('c') => {
-            app.open_copy_modal();
+            app.open_duplicate_modal();
         }
         KeyCode::Char('e') => {
             app.open_edit_modal();
         }
-        KeyCode::Char('d') => {
+        KeyCode::Char('x') | KeyCode::Delete => {
             app.request_delete();
         }
         KeyCode::Char('/') => {

@@ -45,21 +45,33 @@
 
 ---
 
-## 4. Event Operations
+## 4. Yank & Paste (Moving in Timeline)
 
-| Key | Action |
-|-----|--------|
-| `a` | Add new event (opens creation modal) |
-| `c` | Copy selected event (opens copy modal prefilled with event properties to duplicate on selected day) |
-| `e` | Edit selected event (opens editing modal) |
-| `d` | Delete selected event (prompts confirmation) |
-| `/` | Open search / filter input |
-| `r` / `s` | Trigger background synchronization |
-| `?` | Toggle help overlay |
+| Key | Action | Description |
+|-----|--------|-------------|
+| `y` | Yank Event | Copies selected event into clipboard and enters **Yank Mode** |
+| `j` / `k` (in Yank Mode) | Move Hour Down / Up | Slides the interactive ghost preview hourly up/down across the whole view |
+| `h` / `l` (in Yank Mode) | Move Day Prev / Next | Moves the interactive ghost preview to previous/next day |
+| `p` | Paste Event | Pastes yanked event at the target day and hour (maintains duration and metadata) |
+| `Esc` / `q` (in Yank Mode) | Cancel Yank | Exits Yank Mode and dismisses the placement cursor |
 
 ---
 
-## 5. Modal Dialogs (Add & Edit Event)
+## 5. Event Operations
+
+| Key | Action | Description |
+|-----|--------|-------------|
+| `d` / `c` | Duplicate Event | Opens modal prefilled with event details to duplicate with new UID |
+| `x` / `Del` | Delete Event | Prompts confirmation to delete selected event |
+| `a` | Add Event | Opens creation modal (defaults to current time / 60m) |
+| `e` | Edit Event | Opens editing modal for selected event |
+| `/` | Search | Open search / filter input |
+| `r` / `s` | Sync | Trigger background calendar synchronization |
+| `?` | Help | Toggle help overlay |
+
+---
+
+## 6. Modal Dialogs (Add, Edit & Duplicate Event)
 
 | Key | Action |
 |-----|--------|

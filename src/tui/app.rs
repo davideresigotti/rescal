@@ -44,6 +44,17 @@ pub enum ModalState {
         active_field: usize,
         field_pristine: bool,
     },
+    DuplicateEvent {
+        calendar_id: String,
+        title: String,
+        date_str: String,
+        time_str: String,
+        end_time_str: String,
+        duration_str: String,
+        location_str: String,
+        active_field: usize,
+        field_pristine: bool,
+    },
     EditEvent {
         uid: String,
         title: String,
@@ -72,6 +83,10 @@ pub struct App {
     pub modal: ModalState,
     pub status_message: Option<(String, Instant)>,
     pub running: bool,
+    /// Clipboard for yanked event
+    pub yanked_event: Option<Event>,
+    /// Interactive paste cursor time on timeline (Yank Mode)
+    pub paste_cursor_time: Option<NaiveTime>,
 }
 
 impl App {
@@ -92,6 +107,8 @@ impl App {
             modal: ModalState::None,
             status_message: None,
             running: true,
+            yanked_event: None,
+            paste_cursor_time: None,
         };
         app.select_nearest_event_to_now();
         app
@@ -154,6 +171,29 @@ impl App {
             }
             self.scroll_hour = (self.scroll_row / self.rows_per_hour().max(1)) as u32;
         }
+    }
+
+    pub fn ensure_time_visible(&mut self, time: NaiveTime) {
+        let rph = self.rows_per_hour() as i64;
+        let start_mins = (time.hour() as i64) * 60 + (time.minute() as i64);
+        let dur_mins = self
+            .yanked_event
+            .as_ref()
+            .map(|e| e.duration_minutes())
+            .unwrap_or(60)
+            .max(15);
+        let start_row = ((start_mins * rph) / 60) as u16;
+        let dur_rows = (((dur_mins * rph) / 60).max(2)) as u16;
+        let end_row = start_row + dur_rows;
+
+        let max_scroll = self.total_rows().saturating_sub(self.visible_timeline_height);
+
+        if start_row < self.scroll_row {
+            self.scroll_row = start_row.saturating_sub(1);
+        } else if end_row > self.scroll_row + self.visible_timeline_height {
+            self.scroll_row = (end_row + 1).saturating_sub(self.visible_timeline_height).min(max_scroll);
+        }
+        self.scroll_hour = (self.scroll_row / self.rows_per_hour().max(1)) as u32;
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -591,8 +631,98 @@ impl App {
         self.modal = ModalState::None;
     }
 
-    /// Open Copy Event modal prefilled with selected event's properties
-    pub fn open_copy_modal(&mut self) {
+    #[inline]
+    pub fn is_yank_mode(&self) -> bool {
+        self.yanked_event.is_some() && self.paste_cursor_time.is_some()
+    }
+
+    /// Yank (copy) currently selected event into clipboard and enter Yank timeline movement mode
+    pub fn yank_selected_event(&mut self) {
+        if let Some(uid) = &self.selected_event_uid
+            && let Some(ev) = self.store.index.get(uid)
+        {
+            let ev_clone = ev.clone();
+            let start_time = ev.start.time();
+            self.paste_cursor_time = Some(start_time);
+            self.set_status(format!(
+                "YANK: \"{}\" — Move with [h/l] day, [j/k] hour (whole view), [p] paste, [Esc] cancel",
+                ev_clone.summary
+            ));
+            self.yanked_event = Some(ev_clone);
+        } else {
+            self.set_status("No event selected to yank");
+        }
+    }
+
+    /// Move the paste cursor time by delta hours (e.g. +1 or -1)
+    pub fn move_paste_cursor_hours(&mut self, delta: i32) {
+        if let Some(t) = self.paste_cursor_time {
+            let cur_h = t.hour() as i32;
+            let new_h = (cur_h + delta).clamp(0, 23) as u32;
+            let new_time = NaiveTime::from_hms_opt(new_h, t.minute(), 0).unwrap_or(t);
+            self.paste_cursor_time = Some(new_time);
+            self.ensure_time_visible(new_time);
+            let summary = self
+                .yanked_event
+                .as_ref()
+                .map(|e| e.summary.as_str())
+                .unwrap_or("Event");
+            self.set_status(format!(
+                "Target: {} {:02}:{:02} (\"{}\") | [h/l] Day  [j/k] Hour  [p] Paste  [Esc] Cancel",
+                self.selected_date.format("%a %d %b"),
+                new_time.hour(),
+                new_time.minute(),
+                summary
+            ));
+        }
+    }
+
+    /// Cancel yank placement mode
+    pub fn cancel_yank_mode(&mut self) {
+        self.paste_cursor_time = None;
+        self.set_status("Yank mode cancelled");
+    }
+
+    /// Paste the yanked event at current selected_date and paste_cursor_time
+    pub fn paste_yanked_event(&mut self) {
+        let Some(yanked) = self.yanked_event.clone() else {
+            self.set_status("Clipboard empty: yank an event first with [y]");
+            return;
+        };
+
+        let target_date = self.selected_date;
+        let target_time = self.paste_cursor_time.unwrap_or_else(|| yanked.start.time());
+        let dur = yanked.end - yanked.start;
+        let new_start = NaiveDateTime::new(target_date, target_time);
+        let new_end = new_start + dur;
+        let new_uid = uuid::Uuid::new_v4().to_string();
+
+        let new_event = Event {
+            uid: new_uid.clone(),
+            calendar_id: yanked.calendar_id.clone(),
+            summary: yanked.summary.clone(),
+            description: yanked.description.clone(),
+            location: yanked.location.clone(),
+            start: new_start,
+            end: new_end,
+            all_day: yanked.all_day,
+            rrule: yanked.rrule.clone(),
+        };
+
+        let _ = self.store.add_event(new_event);
+        self.selected_date = target_date;
+        self.selected_event_uid = Some(new_uid);
+        self.paste_cursor_time = None;
+        self.set_status(format!(
+            "Pasted: \"{}\" at {} {}",
+            yanked.summary,
+            target_date.format("%Y-%m-%d"),
+            target_time.format("%H:%M")
+        ));
+    }
+
+    /// Open Duplicate Event modal prefilled with selected event's properties
+    pub fn open_duplicate_modal(&mut self) {
         if let Some(uid) = &self.selected_event_uid
             && let Some(ev) = self.store.index.get(uid)
         {
@@ -605,7 +735,7 @@ impl App {
                 format!("{}m", dur_mins)
             };
 
-            self.modal = ModalState::CopyEvent {
+            self.modal = ModalState::DuplicateEvent {
                 calendar_id: ev.calendar_id.clone(),
                 title: ev.summary.clone(),
                 date_str: self.selected_date.format("%Y-%m-%d").to_string(),
@@ -616,15 +746,15 @@ impl App {
                 active_field: 0,
                 field_pristine: false,
             };
-            self.set_status("Copy event: adjust details or press Enter to create");
+            self.set_status("Duplicate event: adjust details or press Enter to duplicate");
         } else {
-            self.set_status("No event selected to copy");
+            self.set_status("No event selected to duplicate");
         }
     }
 
-    /// Save event from Copy Event modal
-    pub fn save_copy_modal(&mut self) {
-        if let ModalState::CopyEvent {
+    /// Save event from Duplicate Event modal
+    pub fn save_duplicate_modal(&mut self) {
+        if let ModalState::DuplicateEvent {
             calendar_id,
             title,
             date_str,
@@ -663,7 +793,7 @@ impl App {
             let cal_id = calendar_id.clone();
 
             let summary = if title.trim().is_empty() {
-                "New Event (Copy)".to_string()
+                "New Event (Duplicate)".to_string()
             } else {
                 title.trim().to_string()
             };
@@ -687,9 +817,19 @@ impl App {
             let _ = self.store.add_event(event);
             self.selected_date = date;
             self.selected_event_uid = Some(uid);
-            self.set_status(format!("Event copied: \"{}\"", summary));
+            self.set_status(format!("Event duplicated: \"{}\"", summary));
         }
         self.modal = ModalState::None;
+    }
+
+    /// Alias to open_duplicate_modal for backwards compatibility
+    pub fn open_copy_modal(&mut self) {
+        self.open_duplicate_modal();
+    }
+
+    /// Alias to save_duplicate_modal for backwards compatibility
+    pub fn save_copy_modal(&mut self) {
+        self.save_duplicate_modal();
     }
 
     /// Open Edit Event modal prefilled with selected event
