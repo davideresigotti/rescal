@@ -1,1 +1,27 @@
 /target
+
+# Secrets, tokens, credentials and keys
+*.key
+*.pem
+*.token
+*.env
+*.env.*
+*.secret
+*credentials*
+*token*.json
+google_tokens.json
+pending_deletions.json
+
+# User and local configuration / calendars data
+*.local
+*.ics
+config.toml
+
+# System and IDE artifacts
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.log

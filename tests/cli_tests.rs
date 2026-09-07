@@ -425,7 +425,7 @@ fn test_time_range_and_midnight_crossing() {
     // Base date is Monday, 2026-09-07
     let base_date = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
 
-    // User's exact prompt: "Hangout with Alex last sat 2030-0120"
+    // Prompt: "Hangout with Alex last sat 2030-0120"
     let res = parse_natural_event("Hangout with Alex last sat 2030-0120", base_date).unwrap();
     assert_eq!(res.summary, "Hangout with Alex");
     assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 5).unwrap()); // Saturday

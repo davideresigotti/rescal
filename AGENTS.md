@@ -11,12 +11,17 @@ For system architecture, data flows, and module structure, consult [ARCHITECTURE
 
 1. **Zero Guessing**:
    - If requirements, CLI syntax, keybindings, or user intent are underspecified or ambiguous, ask the user for clarification before implementing.
-2. **Atomic Documentation Contract**:
+2. **Zero Secrets & Private Data Policy (MANDATORY)**:
+   - **NEVER** commit or push secrets: Passwords, OAuth client secrets, OAuth access/refresh tokens, API keys, private tokens, or authentication credentials must never be committed to git or pushed to remote repositories under any circumstances.
+   - **NEVER** commit or push private user data: Personal email addresses, private calendar URLs or account IDs, private contact details, personal nicknames, or real user calendar `.ics` payloads must never be added to code, test fixtures, documentation, or commit messages.
+   - **Synthetic Examples Only**: In all tests, documentation, and CLI examples, exclusively use RFC 2606 reserved domains (`user@example.com`, `example.com`), generic dummy identifiers, and neutral event titles (`Team Standup`, `Hangout with Alex`).
+   - **Strict Pre-Commit Review**: Always inspect staged changes (`git diff --staged` / `git status`) to guarantee zero credentials, tokens, or personal identifiers are staged.
+3. **Atomic Documentation Contract**:
    - Every new feature, CLI flag, view modification, or behavioral change must include corresponding updates to `README.md` and the living documentation suite under `docs/` within the same commit.
    - Code and CLI examples in documentation must be verified and syntactically correct.
-3. **Architectural Decision Records (ADRs)**:
+4. **Architectural Decision Records (ADRs)**:
    - Any pivot in storage formats, synchronization protocols, or core UI paradigms requires a new ADR in `docs/adr/`.
-4. **Code Quality & Review**:
+5. **Code Quality & Review**:
    - Maintain existing docstrings and comments.
    - Do not commit dead code, scratch files, or unmanaged test artifacts.
 
@@ -64,7 +69,7 @@ cargo build --release
    - **Never** write unmanaged files or dotfiles directly into `$HOME`.
 5. **Secret Protection**:
    - Passwords, OAuth tokens, and client secrets must **never** be stored in plain text in `config.toml`.
-   - Store credentials in the system secret service (`keyring-rs`, `secret-service`, or token files in `$XDG_DATA_HOME/calres/`).
+   - Store credentials in the system secret service (`keyring-rs`, `secret-service`, or token files in `$XDG_DATA_HOME/calres/` with `0600` permissions).
 6. **Global State Consistency Across Views**:
    - The application state (`App` in `src/tui/app.rs`) owns a single canonical `selected_date: NaiveDate` (and active event ID).
    - Views do not own disconnected date state. Switching between Day (`1`), Week (`2`), Month (`3`), and Year (`4`) must always preserve the exact same selected day.
