@@ -54,19 +54,23 @@ calres list --date 2026-09-08
 ## 3. Event Creation
 
 ### Natural Language Creation
-If the first positional argument is a string that does not match a subcommand, `calres` parses it using the natural language date/time parser:
+If the first positional argument is a string that does not match a subcommand, `calres` parses it using the natural language date/time parser. **Quotation marks (`"`) are completely optional**: you can type prompts freely with or without quotes:
+
 ```bash
+# Unquoted (recommended for fast terminal usage):
+calres Team Standup tomorrow at 10am
+calres Sprint Planning next monday at 10
+calres Gym workout last sat at 17
+calres test 2 today at 17
+calres test 2 today 1730
+calres test 2 today at 5pm
+calres Doctor appointment next mon 14:30 45m
+calres Dinner with friends last saturday at 20:00
+calres Lunch on next monday at 12:30
+
+# Quoted also fully supported:
 calres "Team Standup tomorrow at 10am"
-calres "Sprint Planning next monday at 10"
-calres "Gym workout last sat at 17"
-calres "Doctor appointment next mon 14:30 45m"
-calres "Dinner with friends last saturday at 20:00"
-calres "Lunch on next monday at 12:30"
 calres "test 2" today at 17
-calres "test 2" today at 1730
-calres "test 2" today at 17pm
-calres "test 2" today at 5pm
-calres "test 2" today at 17:30
 ```
 
 #### Supported Date & Relative Weekday Formats:
@@ -119,18 +123,22 @@ calres add [OPTIONS] <TITLE>
 - `-l, --location <LOCATION>`: Optional location string.
 - `-m, --description <DESC>`: Optional description.
 
-**Example:**
+**Examples (quotes optional):**
 ```bash
-calres add -d 2026-09-08 -t 14:00 --dur 1h "Architecture Review"
+calres add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
+calres add Sprint Planning -t 10:00 --dur 45m -c work
+calres add test 2 today at 17
+calres add -work Client Demo -t 15:00 --dur 45m
 ```
 
 ---
 
 ## 4. Searching & Deletion
 
-### Search Events
+### Search Events (quotes optional)
 ```bash
-calres search "Architecture"
+calres search standup
+calres search Architecture Review
 ```
 Searches across all local calendars for matching summaries, locations, and descriptions.
 

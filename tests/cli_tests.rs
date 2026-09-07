@@ -389,3 +389,33 @@ fn test_help_flag_includes_commands_and_examples() {
     assert!(stdout_long.contains("SUPPORTED TIME FORMATS:"));
 }
 
+#[test]
+fn test_unquoted_natural_event_parsing() {
+    let base_date = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+
+    // No quotes: test 2 today at 17
+    let res = parse_natural_event("test 2 today at 17", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.date(), base_date);
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
+
+    // No quotes: dinner with friends tomorrow at 8pm
+    let res = parse_natural_event("dinner with friends tomorrow at 8pm", base_date).unwrap();
+    assert_eq!(res.summary, "dinner with friends");
+    assert_eq!(res.start.date(), base_date + Duration::days(1));
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(20, 0, 0).unwrap());
+
+    // No quotes: sprint planning next monday at 10
+    let res = parse_natural_event("sprint planning next monday at 10", base_date).unwrap();
+    assert_eq!(res.summary, "sprint planning");
+    assert_eq!(res.start.date(), base_date + Duration::days(7));
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(10, 0, 0).unwrap());
+
+    // No quotes: gym workout last sat at 17
+    let res = parse_natural_event("gym workout last sat at 17", base_date).unwrap();
+    assert_eq!(res.summary, "gym workout");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 5).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
+}
+
+
