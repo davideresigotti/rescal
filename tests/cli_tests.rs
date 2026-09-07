@@ -233,4 +233,71 @@ fn test_parse_time_lenient() {
         parse_time_lenient("14:00").unwrap(),
         NaiveTime::from_hms_opt(14, 0, 0).unwrap()
     );
+    assert_eq!(
+        parse_time_lenient("17").unwrap(),
+        NaiveTime::from_hms_opt(17, 0, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("17pm").unwrap(),
+        NaiveTime::from_hms_opt(17, 0, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("5pm").unwrap(),
+        NaiveTime::from_hms_opt(17, 0, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("17:30").unwrap(),
+        NaiveTime::from_hms_opt(17, 30, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("1730").unwrap(),
+        NaiveTime::from_hms_opt(17, 30, 0).unwrap()
+    );
+}
+
+#[test]
+fn test_parse_natural_event_various_time_formats() {
+    let base_date = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+
+    // c "test 2" today at 17
+    let res = parse_natural_event("test 2 today at 17", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.date(), base_date);
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
+    assert_eq!(res.end.time(), NaiveTime::from_hms_opt(18, 0, 0).unwrap());
+
+    // c "test 2" today at 1730
+    let res = parse_natural_event("test 2 today at 1730", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 30, 0).unwrap());
+
+    // c "test 2" today at 17pm
+    let res = parse_natural_event("test 2 today at 17pm", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
+
+    // c "test 2" today at 5pm
+    let res = parse_natural_event("test 2 today at 5pm", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
+
+    // c "test 2" today at 17:30
+    let res = parse_natural_event("test 2 today at 17:30", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 30, 0).unwrap());
+
+    // c "test 2" today 17 (without 'at')
+    let res = parse_natural_event("test 2 today 17", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
+
+    // c "test 2" today 1730 (without 'at')
+    let res = parse_natural_event("test 2 today 1730", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 30, 0).unwrap());
+
+    // With explicit surrounding quotes: "\"test 2\" today at 17"
+    let res = parse_natural_event("\"test 2\" today at 17", base_date).unwrap();
+    assert_eq!(res.summary, "test 2");
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
 }

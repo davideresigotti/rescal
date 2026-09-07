@@ -53,8 +53,10 @@ calres -t
 # Print this week's events
 calres -w
 
-# Add an event using natural language
+# Add an event using natural language (supports flexible times like 17, 1730, 17pm, 5pm, 17:30)
 calres "Team Standup tomorrow at 10am"
+calres "test 2" today at 17
+calres -work "Project sync tomorrow 1730"
 
 # Launch the interactive TUI
 calres

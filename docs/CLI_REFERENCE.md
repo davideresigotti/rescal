@@ -38,7 +38,20 @@ If the first positional argument is a string that does not match a subcommand, `
 calres "Team Standup tomorrow at 10am"
 calres "Doctor's appointment next Friday at 15:30 45m"
 calres "Dinner with friends at 20:00 for 2 hours"
+calres "test 2" today at 17
+calres "test 2" today at 1730
+calres "test 2" today at 17pm
+calres "test 2" today at 5pm
+calres "test 2" today at 17:30
 ```
+
+#### Supported Time Formats:
+- **Pure hour numbers**: `at 17` (17:00), `at 9` (09:00), `today 17`
+- **4-digit and 3-digit military/compact**: `1730` (17:30), `930` (09:30), `at 1730`
+- **12h notation**: `5pm` (17:00), `10am` (10:00), `5:30pm` (17:30)
+- **24h with am/pm suffix**: `17pm` (17:00), `17:30pm` (17:30)
+- **Standard 24h format**: `17:30`, `09:00`, `9:30`
+- **Quoted titles preserved**: `c "test 2" today at 17` cleanly extracts title `"test 2"` without splitting number suffixes into the time.
 
 ### Quick Calendar Selection (`-<calendar>`)
 Directly target any configured calendar using `-<calendar>` prefix followed by the event description:
