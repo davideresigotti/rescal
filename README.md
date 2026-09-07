@@ -24,6 +24,10 @@ An ultra-fast, keyboard-driven terminal calendar (CLI + TUI) written in Rust, de
   - `Shift+J` / `Shift+K`: Slide event down / up by 15 minutes in real-time.
   - `Shift+H` / `Shift+L`: Move event to previous / next day.
   - `Ctrl+j` / `Ctrl+k`: Increase / decrease duration by 15 minutes (minimum 15m).
+- **Smart Creation & Editing Modals (`a` / `e`)**:
+  - Auto-replacement on typing (no tedious backspacing of default values).
+  - Defaults to current time with 60 min duration.
+  - Real-time bidirectional synchronization between Start Time, End Time, and Duration.
 - **Unified Date Cursor**: Seamless view transitions (`1` for Day, `2` for Week, `3` for Month, `4` for Year) preserving the active date globally.
 - **Offline-First & RFC 5545 Compliant**: Local standard `.ics` files stored under `$XDG_DATA_HOME/calres/calendars/<calendar-id>/`.
 - **Background Calendar Sync**: CalDAV (Nextcloud, Fastmail) and Google Calendar sync decoupled from the CLI/TUI render loop.

@@ -240,4 +240,127 @@ fn test_jump_today_nearest_event() {
     assert_eq!(app.selected_event_uid, Some("near".to_string()));
 }
 
+#[test]
+fn test_add_modal_defaults_and_time_sync() {
+    use calres::tui::app::ModalState;
+    use calres::tui::events::handle_key;
+    use chrono::{Duration, NaiveTime};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let config = Config::default();
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+    let mut app = App::new(store);
+
+    app.open_add_modal();
+
+    if let ModalState::AddEvent {
+        time_str,
+        end_time_str,
+        duration_str,
+        active_field,
+        field_pristine,
+        ..
+    } = &app.modal
+    {
+        assert_eq!(*active_field, 0);
+        assert_eq!(*duration_str, "60m");
+        assert!(*field_pristine);
+
+        // Verify start time + 60m == end_time
+        let start = NaiveTime::parse_from_str(time_str, "%H:%M").unwrap();
+        let end = NaiveTime::parse_from_str(end_time_str, "%H:%M").unwrap();
+        let expected_end = start + Duration::minutes(60);
+        assert_eq!(end, expected_end);
+    } else {
+        panic!("Expected ModalState::AddEvent");
+    }
+
+    // Tab to Date (field 1)
+    handle_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::empty()),
+    );
+    // Tab to Start Time (field 2)
+    handle_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::empty()),
+    );
+
+    if let ModalState::AddEvent {
+        active_field,
+        field_pristine,
+        ..
+    } = &app.modal
+    {
+        assert_eq!(*active_field, 2);
+        assert!(*field_pristine);
+    }
+
+    // Typing '1' replaces default time instead of appending!
+    handle_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::empty()),
+    );
+    if let ModalState::AddEvent {
+        time_str,
+        field_pristine,
+        ..
+    } = &app.modal
+    {
+        assert_eq!(time_str, "1");
+        assert!(!*field_pristine);
+    }
+
+    // Continue typing "4:00"
+    for c in "4:00".chars() {
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty()),
+        );
+    }
+
+    // Verify time_str is 14:00 and end_time_str is auto-populated to 15:00!
+    if let ModalState::AddEvent {
+        time_str,
+        end_time_str,
+        duration_str,
+        ..
+    } = &app.modal
+    {
+        assert_eq!(time_str, "14:00");
+        assert_eq!(end_time_str, "15:00");
+        assert_eq!(duration_str, "60m");
+    }
+
+    // Tab to End Time (field 3)
+    handle_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::empty()),
+    );
+
+    // Type "16:30" (replacing 15:00)
+    for c in "16:30".chars() {
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty()),
+        );
+    }
+
+    // Verify duration_str is auto-populated to 150m!
+    if let ModalState::AddEvent {
+        time_str,
+        end_time_str,
+        duration_str,
+        ..
+    } = &app.modal
+    {
+        assert_eq!(time_str, "14:00");
+        assert_eq!(end_time_str, "16:30");
+        assert_eq!(duration_str, "150m");
+    }
+}
+
 

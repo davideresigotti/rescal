@@ -55,3 +55,17 @@
 | `/` | Open search / filter input |
 | `r` / `s` | Trigger background synchronization |
 | `?` | Toggle help overlay |
+
+---
+
+## 5. Modal Dialogs (Add & Edit Event)
+
+| Key | Action |
+|-----|--------|
+| `Tab` | Move to next field (Title → Date → Start Time → End Time → Duration → Location) |
+| `Shift+Tab` | Move to previous field |
+| `<any char>` | When entering a field, typing immediately replaces the default text |
+| `Backspace` | When field is pristine/selected, clears the entire field; otherwise deletes last char |
+| `←` / `→` / `↑` / `↓` | Deselects pristine mode to allow fine-grained cursor editing |
+| `Enter` | Save changes and close modal |
+| `Esc` | Cancel and close modal |

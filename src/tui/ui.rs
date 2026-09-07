@@ -177,11 +177,13 @@ fn render_modals(f: &mut Frame, app: &App) {
             title,
             date_str,
             time_str,
+            end_time_str,
             duration_str,
             location_str,
             active_field,
+            field_pristine,
         } => {
-            let area = centered_rect(55, 45, f.area());
+            let area = centered_rect(60, 52, f.area());
             f.render_widget(Clear, area);
 
             let block = Block::default()
@@ -197,26 +199,54 @@ fn render_modals(f: &mut Frame, app: &App) {
                 }
             };
 
+            let value_style = |idx: usize, val: &str| {
+                if *active_field == idx {
+                    if *field_pristine && !val.is_empty() {
+                        Style::default().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    }
+                } else {
+                    Style::default().fg(Color::White)
+                }
+            };
+
             let lines = vec![
                 Line::from(vec![
-                    Span::styled("Title:     ", field_style(0)),
-                    Span::raw(format!("[ {} ]", title)),
+                    Span::styled("Title:      ", field_style(0)),
+                    Span::raw("[ "),
+                    Span::styled(title, value_style(0, title)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(vec![
-                    Span::styled("Date:      ", field_style(1)),
-                    Span::raw(format!("[ {} ]", date_str)),
+                    Span::styled("Date:       ", field_style(1)),
+                    Span::raw("[ "),
+                    Span::styled(date_str, value_style(1, date_str)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(vec![
-                    Span::styled("Time:      ", field_style(2)),
-                    Span::raw(format!("[ {} ]", time_str)),
+                    Span::styled("Start Time: ", field_style(2)),
+                    Span::raw("[ "),
+                    Span::styled(time_str, value_style(2, time_str)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(vec![
-                    Span::styled("Duration:  ", field_style(3)),
-                    Span::raw(format!("[ {} ]", duration_str)),
+                    Span::styled("End Time:   ", field_style(3)),
+                    Span::raw("[ "),
+                    Span::styled(end_time_str, value_style(3, end_time_str)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(vec![
-                    Span::styled("Location:  ", field_style(4)),
-                    Span::raw(format!("[ {} ]", location_str)),
+                    Span::styled("Duration:   ", field_style(4)),
+                    Span::raw("[ "),
+                    Span::styled(duration_str, value_style(4, duration_str)),
+                    Span::raw(" ]"),
+                ]),
+                Line::from(vec![
+                    Span::styled("Location:   ", field_style(5)),
+                    Span::raw("[ "),
+                    Span::styled(location_str, value_style(5, location_str)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(
@@ -232,12 +262,14 @@ fn render_modals(f: &mut Frame, app: &App) {
             title,
             date_str,
             time_str,
+            end_time_str,
             duration_str,
             location_str,
             active_field,
+            field_pristine,
             ..
         } => {
-            let area = centered_rect(55, 45, f.area());
+            let area = centered_rect(60, 52, f.area());
             f.render_widget(Clear, area);
 
             let block = Block::default()
@@ -253,26 +285,54 @@ fn render_modals(f: &mut Frame, app: &App) {
                 }
             };
 
+            let value_style = |idx: usize, val: &str| {
+                if *active_field == idx {
+                    if *field_pristine && !val.is_empty() {
+                        Style::default().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    }
+                } else {
+                    Style::default().fg(Color::White)
+                }
+            };
+
             let lines = vec![
                 Line::from(vec![
-                    Span::styled("Title:     ", field_style(0)),
-                    Span::raw(format!("[ {} ]", title)),
+                    Span::styled("Title:      ", field_style(0)),
+                    Span::raw("[ "),
+                    Span::styled(title, value_style(0, title)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(vec![
-                    Span::styled("Date:      ", field_style(1)),
-                    Span::raw(format!("[ {} ]", date_str)),
+                    Span::styled("Date:       ", field_style(1)),
+                    Span::raw("[ "),
+                    Span::styled(date_str, value_style(1, date_str)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(vec![
-                    Span::styled("Time:      ", field_style(2)),
-                    Span::raw(format!("[ {} ]", time_str)),
+                    Span::styled("Start Time: ", field_style(2)),
+                    Span::raw("[ "),
+                    Span::styled(time_str, value_style(2, time_str)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(vec![
-                    Span::styled("Duration:  ", field_style(3)),
-                    Span::raw(format!("[ {} ]", duration_str)),
+                    Span::styled("End Time:   ", field_style(3)),
+                    Span::raw("[ "),
+                    Span::styled(end_time_str, value_style(3, end_time_str)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(vec![
-                    Span::styled("Location:  ", field_style(4)),
-                    Span::raw(format!("[ {} ]", location_str)),
+                    Span::styled("Duration:   ", field_style(4)),
+                    Span::raw("[ "),
+                    Span::styled(duration_str, value_style(4, duration_str)),
+                    Span::raw(" ]"),
+                ]),
+                Line::from(vec![
+                    Span::styled("Location:   ", field_style(5)),
+                    Span::raw("[ "),
+                    Span::styled(location_str, value_style(5, location_str)),
+                    Span::raw(" ]"),
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(

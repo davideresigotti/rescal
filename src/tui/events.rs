@@ -101,41 +101,64 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             title,
             date_str,
             time_str,
+            end_time_str,
             duration_str,
             location_str,
             active_field,
+            field_pristine,
         } => match key.code {
             KeyCode::Esc => {
                 app.modal = ModalState::None;
             }
             KeyCode::Enter => {
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
                 app.save_add_modal();
             }
             KeyCode::Tab => {
-                *active_field = (*active_field + 1) % 5;
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
+                *active_field = (*active_field + 1) % 6;
+                *field_pristine = true;
             }
             KeyCode::BackTab => {
-                *active_field = if *active_field == 0 { 4 } else { *active_field - 1 };
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
+                *active_field = if *active_field == 0 { 5 } else { *active_field - 1 };
+                *field_pristine = true;
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
+                *field_pristine = false;
             }
             KeyCode::Backspace => {
                 let target = match active_field {
                     0 => title,
                     1 => date_str,
                     2 => time_str,
-                    3 => duration_str,
+                    3 => end_time_str,
+                    4 => duration_str,
                     _ => location_str,
                 };
-                target.pop();
+                if *field_pristine {
+                    target.clear();
+                    *field_pristine = false;
+                } else {
+                    target.pop();
+                }
+                sync_times_after_edit(*active_field, time_str, end_time_str, duration_str);
             }
             KeyCode::Char(c) => {
                 let target = match active_field {
                     0 => title,
                     1 => date_str,
                     2 => time_str,
-                    3 => duration_str,
+                    3 => end_time_str,
+                    4 => duration_str,
                     _ => location_str,
                 };
+                if *field_pristine {
+                    target.clear();
+                    *field_pristine = false;
+                }
                 target.push(c);
+                sync_times_after_edit(*active_field, time_str, end_time_str, duration_str);
             }
             _ => {}
         },
@@ -143,42 +166,65 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             title,
             date_str,
             time_str,
+            end_time_str,
             duration_str,
             location_str,
             active_field,
+            field_pristine,
             ..
         } => match key.code {
             KeyCode::Esc => {
                 app.modal = ModalState::None;
             }
             KeyCode::Enter => {
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
                 app.save_edit_modal();
             }
             KeyCode::Tab => {
-                *active_field = (*active_field + 1) % 5;
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
+                *active_field = (*active_field + 1) % 6;
+                *field_pristine = true;
             }
             KeyCode::BackTab => {
-                *active_field = if *active_field == 0 { 4 } else { *active_field - 1 };
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
+                *active_field = if *active_field == 0 { 5 } else { *active_field - 1 };
+                *field_pristine = true;
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
+                *field_pristine = false;
             }
             KeyCode::Backspace => {
                 let target = match active_field {
                     0 => title,
                     1 => date_str,
                     2 => time_str,
-                    3 => duration_str,
+                    3 => end_time_str,
+                    4 => duration_str,
                     _ => location_str,
                 };
-                target.pop();
+                if *field_pristine {
+                    target.clear();
+                    *field_pristine = false;
+                } else {
+                    target.pop();
+                }
+                sync_times_after_edit(*active_field, time_str, end_time_str, duration_str);
             }
             KeyCode::Char(c) => {
                 let target = match active_field {
                     0 => title,
                     1 => date_str,
                     2 => time_str,
-                    3 => duration_str,
+                    3 => end_time_str,
+                    4 => duration_str,
                     _ => location_str,
                 };
+                if *field_pristine {
+                    target.clear();
+                    *field_pristine = false;
+                }
                 target.push(c);
+                sync_times_after_edit(*active_field, time_str, end_time_str, duration_str);
             }
             _ => {}
         },
@@ -397,6 +443,99 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('r') | KeyCode::Char('s') => {
             app.set_status("Calendar synchronization triggered");
+        }
+        _ => {}
+    }
+}
+
+fn sync_times_after_edit(
+    active_field: usize,
+    time_str: &str,
+    end_time_str: &mut String,
+    duration_str: &mut String,
+) {
+    if active_field == 2 {
+        // Start time was edited
+        if let Ok(start_t) = crate::cli::parser::parse_time_lenient(time_str)
+            && let Ok(dur) = crate::cli::parser::parse_duration(duration_str)
+        {
+            let end_t = start_t + dur;
+            *end_time_str = end_t.format("%H:%M").to_string();
+        }
+    } else if active_field == 3 {
+        // End time was edited
+        if let (Ok(start_t), Ok(end_t)) = (
+            crate::cli::parser::parse_time_lenient(time_str),
+            crate::cli::parser::parse_time_lenient(end_time_str),
+        ) {
+            let diff_mins = if end_t >= start_t {
+                (end_t - start_t).num_minutes()
+            } else {
+                (chrono::Duration::hours(24) - (start_t - end_t)).num_minutes()
+            };
+            if diff_mins > 0 {
+                *duration_str = if diff_mins % 60 == 0 {
+                    format!("{}h", diff_mins / 60)
+                } else {
+                    format!("{}m", diff_mins)
+                };
+            }
+        }
+    } else if active_field == 4 {
+        // Duration was edited
+        if let (Ok(start_t), Ok(dur)) = (
+            crate::cli::parser::parse_time_lenient(time_str),
+            crate::cli::parser::parse_duration(duration_str),
+        ) {
+            let end_t = start_t + dur;
+            *end_time_str = end_t.format("%H:%M").to_string();
+        }
+    }
+}
+
+fn normalize_field_on_leave(
+    field_idx: usize,
+    time_str: &mut String,
+    end_time_str: &mut String,
+    duration_str: &mut String,
+) {
+    match field_idx {
+        2 => {
+            if let Ok(t) = crate::cli::parser::parse_time_lenient(time_str) {
+                *time_str = t.format("%H:%M").to_string();
+                if let Ok(dur) = crate::cli::parser::parse_duration(duration_str) {
+                    let end_t = t + dur;
+                    *end_time_str = end_t.format("%H:%M").to_string();
+                }
+            }
+        }
+        3 => {
+            if let Ok(end_t) = crate::cli::parser::parse_time_lenient(end_time_str) {
+                *end_time_str = end_t.format("%H:%M").to_string();
+                if let Ok(start_t) = crate::cli::parser::parse_time_lenient(time_str) {
+                    let diff_mins = if end_t >= start_t {
+                        (end_t - start_t).num_minutes()
+                    } else {
+                        (chrono::Duration::hours(24) - (start_t - end_t)).num_minutes()
+                    };
+                    if diff_mins > 0 {
+                        *duration_str = if diff_mins % 60 == 0 {
+                            format!("{}h", diff_mins / 60)
+                        } else {
+                            format!("{}m", diff_mins)
+                        };
+                    }
+                }
+            }
+        }
+        4 => {
+            if let (Ok(start_t), Ok(dur)) = (
+                crate::cli::parser::parse_time_lenient(time_str),
+                crate::cli::parser::parse_duration(duration_str),
+            ) {
+                let end_t = start_t + dur;
+                *end_time_str = end_t.format("%H:%M").to_string();
+            }
         }
         _ => {}
     }

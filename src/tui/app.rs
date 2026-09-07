@@ -27,18 +27,22 @@ pub enum ModalState {
         title: String,
         date_str: String,
         time_str: String,
+        end_time_str: String,
         duration_str: String,
         location_str: String,
         active_field: usize,
+        field_pristine: bool,
     },
     EditEvent {
         uid: String,
         title: String,
         date_str: String,
         time_str: String,
+        end_time_str: String,
         duration_str: String,
         location_str: String,
         active_field: usize,
+        field_pristine: bool,
     },
 }
 
@@ -490,13 +494,22 @@ impl App {
     /// Open Add Event modal
     pub fn open_add_modal(&mut self) {
         let date_str = self.selected_date.format("%Y-%m-%d").to_string();
+        let now = Local::now().time();
+        let start_time = NaiveTime::from_hms_opt(now.hour(), now.minute(), 0).unwrap_or(now);
+        let time_str = start_time.format("%H:%M").to_string();
+        let end_time = start_time + Duration::minutes(60);
+        let end_time_str = end_time.format("%H:%M").to_string();
+        let duration_str = "60m".to_string();
+
         self.modal = ModalState::AddEvent {
             title: String::new(),
             date_str,
-            time_str: "10:00".to_string(),
-            duration_str: "1h".to_string(),
+            time_str,
+            end_time_str,
+            duration_str,
             location_str: String::new(),
             active_field: 0,
+            field_pristine: true,
         };
     }
 
@@ -506,6 +519,7 @@ impl App {
             title,
             date_str,
             time_str,
+            end_time_str,
             duration_str,
             location_str,
             ..
@@ -513,13 +527,28 @@ impl App {
         {
             let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
                 .unwrap_or(self.selected_date);
-            let time = NaiveTime::parse_from_str(time_str, "%H:%M")
-                .unwrap_or_else(|_| NaiveTime::from_hms_opt(10, 0, 0).unwrap_or_default());
+            let time = crate::cli::parser::parse_time_lenient(time_str)
+                .unwrap_or_else(|_| Local::now().time());
             let dur = crate::cli::parser::parse_duration(duration_str)
-                .unwrap_or_else(|_| Duration::hours(1));
+                .unwrap_or_else(|_| Duration::minutes(60));
 
             let start = NaiveDateTime::new(date, time);
-            let end = start + dur;
+            let end = if let Ok(end_time) = crate::cli::parser::parse_time_lenient(end_time_str) {
+                if start + dur != NaiveDateTime::new(date, end_time)
+                    && (duration_str != "60m" && duration_str != "1h")
+                {
+                    start + dur
+                } else if end_time > time {
+                    NaiveDateTime::new(date, end_time)
+                } else if end_time < time {
+                    NaiveDateTime::new(date + Duration::days(1), end_time)
+                } else {
+                    start + dur
+                }
+            } else {
+                start + dur
+            };
+
             let uid = uuid::Uuid::new_v4().to_string();
             let cal_id = self.store.config.default_calendar.clone();
 
@@ -568,9 +597,11 @@ impl App {
                 title: ev.summary.clone(),
                 date_str: ev.start.format("%Y-%m-%d").to_string(),
                 time_str: ev.start.format("%H:%M").to_string(),
+                end_time_str: ev.end.format("%H:%M").to_string(),
                 duration_str,
                 location_str: ev.location.clone().unwrap_or_default(),
                 active_field: 0,
+                field_pristine: true,
             };
         } else {
             self.set_status("No event selected to edit");
@@ -584,6 +615,7 @@ impl App {
             title,
             date_str,
             time_str,
+            end_time_str,
             duration_str,
             location_str,
             ..
@@ -593,13 +625,25 @@ impl App {
             let cal_id = existing.calendar_id.clone();
             let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
                 .unwrap_or_else(|_| existing.start.date());
-            let time = NaiveTime::parse_from_str(time_str, "%H:%M")
+            let time = crate::cli::parser::parse_time_lenient(time_str)
                 .unwrap_or_else(|_| existing.start.time());
             let dur = crate::cli::parser::parse_duration(duration_str)
                 .unwrap_or_else(|_| existing.end - existing.start);
 
             let start = NaiveDateTime::new(date, time);
-            let end = start + dur;
+            let end = if let Ok(end_time) = crate::cli::parser::parse_time_lenient(end_time_str) {
+                if start + dur != NaiveDateTime::new(date, end_time) && end_time == existing.end.time() {
+                    start + dur
+                } else if end_time > time {
+                    NaiveDateTime::new(date, end_time)
+                } else if end_time < time {
+                    NaiveDateTime::new(date + Duration::days(1), end_time)
+                } else {
+                    start + dur
+                }
+            } else {
+                start + dur
+            };
 
             let updated = Event {
                 uid: uid.clone(),

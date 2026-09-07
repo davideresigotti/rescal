@@ -204,3 +204,33 @@ fn test_calendar_shortcut_reserved_flags_not_intercepted() {
     let args = vec!["c".into(), "Dinner tomorrow".into()];
     assert_eq!(check_calendar_shortcut(&args, &config), None);
 }
+
+#[test]
+fn test_parse_time_lenient() {
+    use calres::cli::parser::parse_time_lenient;
+
+    assert_eq!(
+        parse_time_lenient("14").unwrap(),
+        NaiveTime::from_hms_opt(14, 0, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("9").unwrap(),
+        NaiveTime::from_hms_opt(9, 0, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("1430").unwrap(),
+        NaiveTime::from_hms_opt(14, 30, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("930").unwrap(),
+        NaiveTime::from_hms_opt(9, 30, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("9:30").unwrap(),
+        NaiveTime::from_hms_opt(9, 30, 0).unwrap()
+    );
+    assert_eq!(
+        parse_time_lenient("14:00").unwrap(),
+        NaiveTime::from_hms_opt(14, 0, 0).unwrap()
+    );
+}

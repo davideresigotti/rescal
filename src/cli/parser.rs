@@ -78,6 +78,61 @@ pub fn parse_time(s: &str) -> Result<NaiveTime> {
         return Ok(t);
     }
 
+    // Check H:MM (e.g. "9:30", "9:00")
+    if s.contains(':') {
+        let mut parts = s.split(':');
+        if let (Some(h_str), Some(m_str)) = (parts.next(), parts.next())
+            && let (Ok(h), Ok(m)) = (h_str.parse::<u32>(), m_str.parse::<u32>())
+            && let Some(t) = NaiveTime::from_hms_opt(h, m, 0)
+        {
+            return Ok(t);
+        }
+    }
+
+    Err(anyhow!("Invalid time format: '{}'", s))
+}
+
+/// Lenient time parser for modal and interactive input fields.
+/// Supports standard formats as well as shorthand inputs:
+/// - "14" or "9" (hours -> 14:00, 09:00)
+/// - "1430" or "930" (digits without colon -> 14:30, 09:30)
+pub fn parse_time_lenient(s: &str) -> Result<NaiveTime> {
+    let s = s.trim().to_lowercase();
+    if s.is_empty() {
+        return Err(anyhow!("Empty time string"));
+    }
+
+    if let Ok(t) = parse_time(&s) {
+        return Ok(t);
+    }
+
+    // Pure numeric formats
+    if let Ok(num) = s.parse::<u32>() {
+        // Single or double digit hour: 0..=23
+        if num <= 23 && s.len() <= 2 {
+            return NaiveTime::from_hms_opt(num, 0, 0)
+                .ok_or_else(|| anyhow!("Invalid time: '{}'", s));
+        }
+        // 3 digits: e.g. 930 -> 09:30
+        if s.len() == 3 {
+            let h = num / 100;
+            let m = num % 100;
+            if h <= 23 && m < 60 {
+                return NaiveTime::from_hms_opt(h, m, 0)
+                    .ok_or_else(|| anyhow!("Invalid time: '{}'", s));
+            }
+        }
+        // 4 digits: e.g. 1430 -> 14:30
+        if s.len() == 4 {
+            let h = num / 100;
+            let m = num % 100;
+            if h <= 23 && m < 60 {
+                return NaiveTime::from_hms_opt(h, m, 0)
+                    .ok_or_else(|| anyhow!("Invalid time: '{}'", s));
+            }
+        }
+    }
+
     Err(anyhow!("Invalid time format: '{}'", s))
 }
 

@@ -150,16 +150,25 @@ Displays all 12 mini-months in a 3x4 grid with day numbers, density badges, and 
 
 ## 5. Modal Dialogs
 
-### Quick Event Creation (`a`)
+### Quick Event Creation (`a`) & Edit Event (`e`)
 ```text
-┌──────────────── Add Event ────────────────┐
-│ Title:        [ Sprint Planning         ] │
-│ Date:         [ 2026-09-08              ] │
-│ Time:         [ 10:00                   ] │
-│ Duration:     [ 1h                      ] │
-│ Calendar:     [ Personal (default)    ▼ ] │
-│ Location:     [ Room 402                ] │
-├───────────────────────────────────────────┤
-│ [Tab] Next Field   [Enter] Save   [Esc]   │
-└───────────────────────────────────────────┘
+┌──────────────── Add / Edit Event ────────────────┐
+│ Title:      [ Sprint Planning                  ] │
+│ Date:       [ 2026-09-08                       ] │
+│ Start Time: [ 08:30                            ] │
+│ End Time:   [ 09:30                            ] │
+│ Duration:   [ 60m                              ] │
+│ Location:   [ Room 402                         ] │
+├──────────────────────────────────────────────────┤
+│ [Tab] Next field   [Enter] Save   [Esc] Cancel   │
+└──────────────────────────────────────────────────┘
 ```
+
+#### Key Ergonomic Features:
+- **Instant Auto-Replacement**: When focusing any pre-filled field (e.g., Start Time, End Time, Duration), the text is highlighted and automatically replaced on the first typed character, eliminating the need to manually backspace and delete default text. Pressing `Backspace` on a focused pristine field immediately clears the entire field.
+- **Current Time & 60m Duration by Default**: When opening the creation modal (`a`), Start Time defaults to the current system time (`HH:MM`), Duration defaults to `60m`, and End Time defaults to Start Time + 60 minutes.
+- **Real-Time Bidirectional Time Synchronization**:
+  - Updating **Start Time** automatically recalculates and updates **End Time** based on Duration.
+  - Updating **End Time** automatically calculates and updates **Duration** (e.g. entering `10:00` with start `08:30` updates duration to `90m`).
+  - Updating **Duration** automatically calculates and updates **End Time**.
+- **Lenient Time Inputs**: Supports shorthand numeric entries such as `14` (populates `14:00`), `9` (`09:00`), `1430` (`14:30`), or `930` (`09:30`).
