@@ -43,14 +43,19 @@ EXAMPLES:
     calres search standup                 Search titles, descriptions, and locations
     calres search Team Standup
 
-  7. Delete Events:
+  7. Copy & Duplicate Events:
+    calres copy <UID>                     Duplicate event with new UID
+    calres copy <UID> -d tomorrow         Copy event to tomorrow at same time
+    calres copy <UID> -d next mon -t 10   Copy to next Monday at 10:00
+
+  8. Delete Events:
     calres delete <UID>                   Delete event by UID
     calres delete <UID> -c work           Delete event from a specific calendar
 
-  8. Calendar Synchronization:
+  9. Calendar Synchronization:
     calres sync                           Trigger two-way sync with remote providers
 
-  9. Provider Authentication & Setup:
+  10. Provider Authentication & Setup:
     calres login                          Interactive login (Google Calendar / CalDAV)
     calres login --client-id <ID>         Provide Google OAuth Client ID directly
 
@@ -75,7 +80,8 @@ TUI KEYBINDINGS SUMMARY:
   Event Resizing:    Ctrl+j / Ctrl+k: Increase / decrease duration by 15m
   Event Shifting:    Shift+J / Shift+K: Slide event earlier / later by 15m
                      Shift+H / Shift+L: Move event to previous / next day
-  Actions:           a: Add event modal    e: Edit selected event modal
+  Actions:           a: Add event modal    c: Copy selected event
+                     e: Edit selected event modal
                      d: Delete event       /: Search events
                      ?: Help modal         q: Quit";
 
@@ -164,6 +170,33 @@ EXAMPLES:
         to: Option<NaiveDate>,
 
         /// Optional trailing text for natural language fallback (e.g. `c list groceries tomorrow at 5pm`)
+        #[arg(trailing_var_arg = true)]
+        extra: Vec<String>,
+    },
+
+    /// Copy/duplicate an event by UID
+    #[command(after_help = "\
+EXAMPLES:
+  calres copy 3fa85f64
+  calres copy 3fa85f64 -d 2026-09-10
+  calres copy 3fa85f64 -d tomorrow -t 14:00 -c work")]
+    Copy {
+        /// UID (or prefix) of the event to copy
+        uid: String,
+
+        /// Optional target date (YYYY-MM-DD or relative like 'tomorrow', 'next mon')
+        #[arg(short = 'd', long = "date")]
+        date: Option<String>,
+
+        /// Optional target start time (e.g. 14:00, 2pm, 1400)
+        #[arg(short = 't', long = "time")]
+        time: Option<String>,
+
+        /// Target calendar ID
+        #[arg(short = 'c', long = "calendar")]
+        calendar: Option<String>,
+
+        /// Optional trailing text for natural language fallback
         #[arg(trailing_var_arg = true)]
         extra: Vec<String>,
     },
@@ -335,6 +368,25 @@ fn main() -> Result<()> {
                 let from_date = date.or(from);
                 let to_date = date.or(to);
                 return CliRunner::show_list(&store, from_date, to_date);
+            }
+            Commands::Copy {
+                uid,
+                date,
+                time,
+                calendar,
+                extra,
+            } => {
+                if !extra.is_empty() {
+                    let full_text = format!("copy {} {}", uid, extra.join(" "));
+                    return CliRunner::add_from_natural(&mut store, &full_text);
+                }
+                return CliRunner::copy_by_uid(
+                    &mut store,
+                    &uid,
+                    date,
+                    time,
+                    calendar.as_deref(),
+                );
             }
             Commands::Delete {
                 uid,

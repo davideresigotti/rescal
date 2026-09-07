@@ -98,6 +98,7 @@ fn test_calendar_shortcut_add_event() {
                 read_only: false,
             },
         ],
+        custom_data_dir: None,
     };
 
     // c -work gym workout
@@ -164,6 +165,7 @@ fn test_calendar_shortcut_views() {
             client_id: None,
             read_only: false,
         }],
+        custom_data_dir: None,
     };
 
     // c -work
@@ -455,6 +457,96 @@ fn test_time_range_and_midnight_crossing() {
     assert_eq!(res.end.date(), NaiveDate::from_ymd_opt(2026, 9, 8).unwrap());
     assert_eq!(res.end.time(), NaiveTime::from_hms_opt(16, 30, 0).unwrap());
 }
+
+#[test]
+fn test_cli_copy_by_uid() {
+    use calres::cli::CliRunner;
+    use calres::config::{CalendarConfig, CalendarType, Config};
+    use calres::store::ics::Event;
+    use calres::store::Store;
+    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+
+    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+
+    let config = Config {
+        default_calendar: "default".to_string(),
+        time_format_24h: true,
+        week_start_monday: true,
+        timeline_start_hour: 8,
+        timeline_end_hour: 22,
+        calendars: vec![
+            CalendarConfig {
+                id: "default".to_string(),
+                name: "Personal".to_string(),
+                color: "blue".to_string(),
+                calendar_type: CalendarType::Local,
+                url: None,
+                user: None,
+                auth_service: None,
+                client_id: None,
+                read_only: false,
+            },
+            CalendarConfig {
+                id: "work".to_string(),
+                name: "Work".to_string(),
+                color: "white".to_string(),
+                calendar_type: CalendarType::Local,
+                url: None,
+                user: None,
+                auth_service: None,
+                client_id: None,
+                read_only: false,
+            },
+        ],
+        custom_data_dir: Some(tmp_dir.clone()),
+    };
+
+    let mut store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let d1 = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    let t1 = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+    let t2 = NaiveTime::from_hms_opt(10, 30, 0).unwrap();
+    let orig = Event {
+        uid: "standup-1".to_string(),
+        calendar_id: "default".to_string(),
+        summary: "Standup".to_string(),
+        description: None,
+        location: Some("Online".to_string()),
+        start: NaiveDateTime::new(d1, t1),
+        end: NaiveDateTime::new(d1, t2),
+        all_day: false,
+        rrule: None,
+    };
+    store.add_event(orig).unwrap();
+
+    // Copy to tomorrow at 11:00 in "work" calendar
+    CliRunner::copy_by_uid(
+        &mut store,
+        "standup-1",
+        Some("2026-09-09".to_string()),
+        Some("11:00".to_string()),
+        Some("work"),
+    )
+    .unwrap();
+
+    let d2 = NaiveDate::from_ymd_opt(2026, 9, 9).unwrap();
+    let copied_events = store.index.events_for_date(d2);
+    assert_eq!(copied_events.len(), 1);
+    let copied = copied_events[0];
+    assert_eq!(copied.summary, "Standup");
+    assert_eq!(copied.calendar_id, "work");
+    assert_eq!(copied.location, Some("Online".to_string()));
+    assert_eq!(copied.start.time(), NaiveTime::from_hms_opt(11, 0, 0).unwrap());
+    assert_eq!(copied.end.time(), NaiveTime::from_hms_opt(11, 30, 0).unwrap());
+    assert_ne!(copied.uid, "standup-1");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
 
 

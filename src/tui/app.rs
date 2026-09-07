@@ -33,6 +33,17 @@ pub enum ModalState {
         active_field: usize,
         field_pristine: bool,
     },
+    CopyEvent {
+        calendar_id: String,
+        title: String,
+        date_str: String,
+        time_str: String,
+        end_time_str: String,
+        duration_str: String,
+        location_str: String,
+        active_field: usize,
+        field_pristine: bool,
+    },
     EditEvent {
         uid: String,
         title: String,
@@ -580,6 +591,107 @@ impl App {
         self.modal = ModalState::None;
     }
 
+    /// Open Copy Event modal prefilled with selected event's properties
+    pub fn open_copy_modal(&mut self) {
+        if let Some(uid) = &self.selected_event_uid
+            && let Some(ev) = self.store.index.get(uid)
+        {
+            let dur_mins = ev.duration_minutes();
+            let duration_str = if dur_mins % 60 == 0 {
+                format!("{}h", dur_mins / 60)
+            } else if dur_mins > 60 {
+                format!("{}h{}m", dur_mins / 60, dur_mins % 60)
+            } else {
+                format!("{}m", dur_mins)
+            };
+
+            self.modal = ModalState::CopyEvent {
+                calendar_id: ev.calendar_id.clone(),
+                title: ev.summary.clone(),
+                date_str: self.selected_date.format("%Y-%m-%d").to_string(),
+                time_str: ev.start.format("%H:%M").to_string(),
+                end_time_str: ev.end.format("%H:%M").to_string(),
+                duration_str,
+                location_str: ev.location.clone().unwrap_or_default(),
+                active_field: 0,
+                field_pristine: false,
+            };
+            self.set_status("Copy event: adjust details or press Enter to create");
+        } else {
+            self.set_status("No event selected to copy");
+        }
+    }
+
+    /// Save event from Copy Event modal
+    pub fn save_copy_modal(&mut self) {
+        if let ModalState::CopyEvent {
+            calendar_id,
+            title,
+            date_str,
+            time_str,
+            end_time_str,
+            duration_str,
+            location_str,
+            ..
+        } = &self.modal
+        {
+            let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+                .unwrap_or(self.selected_date);
+            let time = crate::cli::parser::parse_time_lenient(time_str)
+                .unwrap_or_else(|_| Local::now().time());
+            let dur = crate::cli::parser::parse_duration(duration_str)
+                .unwrap_or_else(|_| Duration::minutes(60));
+
+            let start = NaiveDateTime::new(date, time);
+            let end = if let Ok(end_time) = crate::cli::parser::parse_time_lenient(end_time_str) {
+                if start + dur != NaiveDateTime::new(date, end_time)
+                    && (duration_str != "60m" && duration_str != "1h")
+                {
+                    start + dur
+                } else if end_time > time {
+                    NaiveDateTime::new(date, end_time)
+                } else if end_time < time {
+                    NaiveDateTime::new(date + Duration::days(1), end_time)
+                } else {
+                    start + dur
+                }
+            } else {
+                start + dur
+            };
+
+            let uid = uuid::Uuid::new_v4().to_string();
+            let cal_id = calendar_id.clone();
+
+            let summary = if title.trim().is_empty() {
+                "New Event (Copy)".to_string()
+            } else {
+                title.trim().to_string()
+            };
+
+            let event = Event {
+                uid: uid.clone(),
+                calendar_id: cal_id,
+                summary: summary.clone(),
+                description: None,
+                location: if location_str.trim().is_empty() {
+                    None
+                } else {
+                    Some(location_str.trim().to_string())
+                },
+                start,
+                end,
+                all_day: false,
+                rrule: None,
+            };
+
+            let _ = self.store.add_event(event);
+            self.selected_date = date;
+            self.selected_event_uid = Some(uid);
+            self.set_status(format!("Event copied: \"{}\"", summary));
+        }
+        self.modal = ModalState::None;
+    }
+
     /// Open Edit Event modal prefilled with selected event
     pub fn open_edit_modal(&mut self) {
         if let Some(uid) = &self.selected_event_uid
@@ -588,6 +700,8 @@ impl App {
             let dur_mins = ev.duration_minutes();
             let duration_str = if dur_mins % 60 == 0 {
                 format!("{}h", dur_mins / 60)
+            } else if dur_mins > 60 {
+                format!("{}h{}m", dur_mins / 60, dur_mins % 60)
             } else {
                 format!("{}m", dur_mins)
             };

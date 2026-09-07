@@ -4,7 +4,7 @@ pub mod stdout;
 use crate::config::{CalendarConfig, Config};
 use crate::store::{Event, Store};
 use anyhow::{Context, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use parser::{parse_duration, parse_natural_event, parse_time};
 use stdout::StdoutPrinter;
 use uuid::Uuid;
@@ -264,6 +264,90 @@ impl CliRunner {
         } else {
             println!("No event found with UID: {}", uid);
         }
+        Ok(())
+    }
+
+    pub fn copy_by_uid(
+        store: &mut Store,
+        uid_query: &str,
+        target_date_str: Option<String>,
+        target_time_str: Option<String>,
+        target_cal: Option<&str>,
+    ) -> Result<()> {
+        let matching = store
+            .index
+            .all_events()
+            .into_iter()
+            .find(|e| e.uid == uid_query || e.uid.starts_with(uid_query))
+            .cloned();
+
+        let Some(existing) = matching else {
+            println!("No event found with UID matching: {}", uid_query);
+            return Ok(());
+        };
+
+        let today = Local::now().date_naive();
+        let target_date = if let Some(d_str) = target_date_str {
+            if let Ok(d) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+                d
+            } else if let Ok(d) = parser::parse_date(&d_str, today) {
+                d
+            } else {
+                existing.start.date()
+            }
+        } else {
+            existing.start.date()
+        };
+
+        let target_time = if let Some(t_str) = target_time_str {
+            crate::cli::parser::parse_time_lenient(&t_str)
+                .unwrap_or_else(|_| existing.start.time())
+        } else {
+            existing.start.time()
+        };
+
+        let dur = existing.end - existing.start;
+        let new_start = NaiveDateTime::new(target_date, target_time);
+        let new_end = new_start + dur;
+
+        let cal_id = if let Some(input_cal) = target_cal {
+            if let Some(matched) = store.config.calendars.iter().find(|c| {
+                c.id.eq_ignore_ascii_case(input_cal)
+                    || c.name.eq_ignore_ascii_case(input_cal)
+                    || c.id.to_lowercase().starts_with(&input_cal.to_lowercase())
+                    || c.name.to_lowercase().starts_with(&input_cal.to_lowercase())
+            }) {
+                matched.id.clone()
+            } else {
+                input_cal.to_string()
+            }
+        } else {
+            existing.calendar_id.clone()
+        };
+
+        let new_uid = Uuid::new_v4().to_string();
+        let new_event = Event {
+            uid: new_uid.clone(),
+            calendar_id: cal_id.clone(),
+            summary: existing.summary.clone(),
+            description: existing.description.clone(),
+            location: existing.location.clone(),
+            start: new_start,
+            end: new_end,
+            all_day: existing.all_day,
+            rrule: existing.rrule.clone(),
+        };
+
+        store.add_event(new_event.clone())?;
+        println!(
+            "Copied event: \"{}\" to {} {} - {} [Calendar: {}, UID: {}]",
+            new_event.summary,
+            new_event.start.format("%Y-%m-%d"),
+            new_event.start.format("%H:%M"),
+            new_event.end.format("%H:%M"),
+            new_event.calendar_id,
+            new_event.uid
+        );
         Ok(())
     }
 

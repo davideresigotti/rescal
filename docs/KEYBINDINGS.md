@@ -50,6 +50,7 @@
 | Key | Action |
 |-----|--------|
 | `a` | Add new event (opens creation modal) |
+| `c` | Copy selected event (opens copy modal prefilled with event properties to duplicate on selected day) |
 | `e` | Edit selected event (opens editing modal) |
 | `d` | Delete selected event (prompts confirmation) |
 | `/` | Open search / filter input |

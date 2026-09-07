@@ -134,7 +134,10 @@ fn test_edit_modal_lifecycle() {
     use calres::tui::app::ModalState;
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
-    let config = Config::default();
+    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut config = Config::default();
+    config.custom_data_dir = Some(tmp_dir.clone());
     let store = Store {
         index: calres::store::EventIndex::new(),
         config,
@@ -185,6 +188,8 @@ fn test_edit_modal_lifecycle() {
         updated.end,
         NaiveDateTime::new(date, NaiveTime::from_hms_opt(11, 30, 0).unwrap())
     );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
@@ -362,5 +367,98 @@ fn test_add_modal_defaults_and_time_sync() {
         assert_eq!(duration_str, "150m");
     }
 }
+
+#[test]
+fn test_copy_event_modal_and_c_key() {
+    use calres::store::ics::Event;
+    use calres::tui::app::ModalState;
+    use calres::tui::events::handle_key;
+    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut config = Config::default();
+    config.custom_data_dir = Some(tmp_dir.clone());
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    let date1 = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    let date2 = NaiveDate::from_ymd_opt(2026, 9, 9).unwrap();
+    let t_start = NaiveTime::from_hms_opt(14, 0, 0).unwrap();
+    let t_end = NaiveTime::from_hms_opt(15, 30, 0).unwrap();
+    let start = NaiveDateTime::new(date1, t_start);
+    let end = NaiveDateTime::new(date1, t_end);
+
+    let original = Event {
+        uid: "orig-1".to_string(),
+        calendar_id: "default".to_string(),
+        summary: "Sprint Planning".to_string(),
+        description: None,
+        location: Some("Meeting Room A".to_string()),
+        start,
+        end,
+        all_day: false,
+        rrule: None,
+    };
+    app.store.index.insert(original);
+    app.selected_date = date1;
+    app.selected_event_uid = Some("orig-1".to_string());
+
+    // Switch selected day to date2 (e.g. tomorrow)
+    app.selected_date = date2;
+
+    // Press 'c' key in normal mode to copy the event
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::empty()));
+
+    // Verify CopyEvent modal is opened
+    if let ModalState::CopyEvent {
+        calendar_id,
+        title,
+        date_str,
+        time_str,
+        end_time_str,
+        duration_str,
+        location_str,
+        ..
+    } = &app.modal
+    {
+        assert_eq!(calendar_id, "default");
+        assert_eq!(title, "Sprint Planning");
+        assert_eq!(date_str, "2026-09-09");
+        assert_eq!(time_str, "14:00");
+        assert_eq!(end_time_str, "15:30");
+        assert_eq!(duration_str, "1h30m");
+        assert_eq!(location_str, "Meeting Room A");
+    } else {
+        panic!("Expected ModalState::CopyEvent");
+    }
+
+    // Press Enter to confirm copy
+    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()));
+
+    // Verify modal is closed
+    assert_eq!(app.modal, ModalState::None);
+
+    // Verify two events exist now in store
+    let events_day1 = app.store.index.events_for_date(date1);
+    assert_eq!(events_day1.len(), 1);
+    assert_eq!(events_day1[0].summary, "Sprint Planning");
+    assert_eq!(events_day1[0].uid, "orig-1");
+
+    let events_day2 = app.store.index.events_for_date(date2);
+    assert_eq!(events_day2.len(), 1);
+    assert_eq!(events_day2[0].summary, "Sprint Planning");
+    assert_ne!(events_day2[0].uid, "orig-1"); // brand new UID
+    assert_eq!(events_day2[0].start, NaiveDateTime::new(date2, t_start));
+    assert_eq!(events_day2[0].end, NaiveDateTime::new(date2, t_end));
+    assert_eq!(events_day2[0].location, Some("Meeting Room A".to_string()));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
 

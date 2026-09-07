@@ -149,6 +149,19 @@ calres search Architecture Review
 ```
 Searches across all local calendars for matching summaries, locations, and descriptions.
 
+### Copy / Duplicate Event
+```bash
+calres copy <UID> [-d <DATE>] [-t <TIME>] [-c <CALENDAR_ID>]
+```
+Duplicates an existing event with a new UID. Optionally moves it to a different date, start time, or calendar while preserving its duration and details.
+
+**Examples:**
+```bash
+calres copy 3fa85f64
+calres copy 3fa85f64 -d tomorrow
+calres copy 3fa85f64 -d 2026-09-10 -t 14:00 -c work
+```
+
 ### Delete Event
 ```bash
 calres delete <UID>

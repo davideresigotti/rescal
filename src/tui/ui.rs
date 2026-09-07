@@ -98,13 +98,13 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 
     let shortcuts = match app.view_mode {
         ViewMode::Day => {
-            "[h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [e] Edit  [d] Del  [q] Quit"
+            "[h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [c] Copy  [e] Edit  [d] Del  [q] Quit"
         }
         ViewMode::Week => {
-            "[h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [e] Edit  [d] Del  [t] Today  [q] Quit"
+            "[h/l] Day  [j/k] Events  [Shift+J/K] Move Time (15m)  [Ctrl+j/k] Duration (15m)  [a] Add  [c] Copy  [e] Edit  [d] Del  [t] Today  [q] Quit"
         }
         ViewMode::Month => {
-            "[h/j/k/l] Move  [w/b] Prev/Next Mon  [Enter] Week  [a] Add  [e] Edit  [d] Del  [t] Today  [q] Quit"
+            "[h/j/k/l] Move  [w/b] Prev/Next Mon  [Enter] Week  [a] Add  [c] Copy  [e] Edit  [d] Del  [t] Today  [q] Quit"
         }
         ViewMode::Year => {
             "[h/j/k/l] Navigate  [w/b] Prev/Next Year  [Enter] Month  [q] Quit"
@@ -143,7 +143,7 @@ fn render_modals(f: &mut Frame, app: &App) {
                 Line::from("  Shift+J / Shift+K - Move event later / earlier by 15m (in-place)"),
                 Line::from("  Shift+H / Shift+L - Move event to prev / next day"),
                 Line::from("  Ctrl+j / Ctrl+k   - Extend / shrink duration by 15m (min 15m)"),
-                Line::from("  a / e / d         - Add event / Edit event / Delete event"),
+                Line::from("  a / c / e / d     - Add event / Copy event / Edit event / Delete event"),
                 Line::from(""),
                 Line::from(Span::styled("Press [Esc] or [q] to close this window", Style::default().fg(Color::DarkGray))),
             ];
@@ -182,14 +182,26 @@ fn render_modals(f: &mut Frame, app: &App) {
             location_str,
             active_field,
             field_pristine,
+        }
+        | ModalState::CopyEvent {
+            title,
+            date_str,
+            time_str,
+            end_time_str,
+            duration_str,
+            location_str,
+            active_field,
+            field_pristine,
+            ..
         } => {
+            let is_copy = matches!(app.modal, ModalState::CopyEvent { .. });
             let area = centered_rect(60, 52, f.area());
             f.render_widget(Clear, area);
 
             let block = Block::default()
-                .title(" Add Event ")
+                .title(if is_copy { " Copy Event " } else { " Add Event " })
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan));
+                .border_style(Style::default().fg(if is_copy { Color::Magenta } else { Color::Cyan }));
 
             let field_style = |idx: usize| {
                 if *active_field == idx {

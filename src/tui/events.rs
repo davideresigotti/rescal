@@ -162,6 +162,72 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             }
             _ => {}
         },
+        ModalState::CopyEvent {
+            title,
+            date_str,
+            time_str,
+            end_time_str,
+            duration_str,
+            location_str,
+            active_field,
+            field_pristine,
+            ..
+        } => match key.code {
+            KeyCode::Esc => {
+                app.modal = ModalState::None;
+            }
+            KeyCode::Enter => {
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
+                app.save_copy_modal();
+            }
+            KeyCode::Tab => {
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
+                *active_field = (*active_field + 1) % 6;
+                *field_pristine = true;
+            }
+            KeyCode::BackTab => {
+                normalize_field_on_leave(*active_field, time_str, end_time_str, duration_str);
+                *active_field = if *active_field == 0 { 5 } else { *active_field - 1 };
+                *field_pristine = true;
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
+                *field_pristine = false;
+            }
+            KeyCode::Backspace => {
+                let target = match active_field {
+                    0 => title,
+                    1 => date_str,
+                    2 => time_str,
+                    3 => end_time_str,
+                    4 => duration_str,
+                    _ => location_str,
+                };
+                if *field_pristine {
+                    target.clear();
+                    *field_pristine = false;
+                } else {
+                    target.pop();
+                }
+                sync_times_after_edit(*active_field, time_str, end_time_str, duration_str);
+            }
+            KeyCode::Char(c) => {
+                let target = match active_field {
+                    0 => title,
+                    1 => date_str,
+                    2 => time_str,
+                    3 => end_time_str,
+                    4 => duration_str,
+                    _ => location_str,
+                };
+                if *field_pristine {
+                    target.clear();
+                    *field_pristine = false;
+                }
+                target.push(c);
+                sync_times_after_edit(*active_field, time_str, end_time_str, duration_str);
+            }
+            _ => {}
+        },
         ModalState::EditEvent {
             title,
             date_str,
@@ -425,6 +491,9 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         },
         KeyCode::Char('a') => {
             app.open_add_modal();
+        }
+        KeyCode::Char('c') => {
+            app.open_copy_modal();
         }
         KeyCode::Char('e') => {
             app.open_edit_modal();

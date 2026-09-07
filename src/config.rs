@@ -23,6 +23,9 @@ pub struct Config {
 
     #[serde(default)]
     pub calendars: Vec<CalendarConfig>,
+
+    #[serde(skip)]
+    pub custom_data_dir: Option<PathBuf>,
 }
 
 fn default_default_calendar() -> String {
@@ -64,6 +67,7 @@ impl Default for Config {
                 client_id: None,
                 read_only: false,
             }],
+            custom_data_dir: None,
         }
     }
 }
@@ -211,7 +215,10 @@ impl Config {
 
     /// Get directory for a specific calendar ID
     pub fn calendar_dir(&self, calendar_id: &str) -> Result<PathBuf> {
-        let root = Self::calendars_dir()?;
+        let root = match &self.custom_data_dir {
+            Some(dir) => dir.clone(),
+            None => Self::calendars_dir()?,
+        };
         Ok(root.join(calendar_id))
     }
 

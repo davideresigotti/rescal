@@ -34,6 +34,48 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
     Err(anyhow!("Invalid duration format: '{}'", s))
 }
 
+pub fn parse_date(s: &str, base_date: NaiveDate) -> Result<NaiveDate> {
+    let s_clean = s.trim().to_lowercase();
+    if s_clean == "today" {
+        return Ok(base_date);
+    }
+    if s_clean == "tomorrow" {
+        return Ok(base_date + Duration::days(1));
+    }
+    if s_clean == "yesterday" {
+        return Ok(base_date - Duration::days(1));
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(&s_clean, "%Y-%m-%d") {
+        return Ok(d);
+    }
+    if let Some(rest) = s_clean.strip_prefix("last ") {
+        if let Some(weekday) = parse_weekday(rest) {
+            let mut d = base_date - Duration::days(1);
+            while d.weekday() != weekday {
+                d -= Duration::days(1);
+            }
+            return Ok(d);
+        }
+    }
+    if let Some(rest) = s_clean.strip_prefix("next ") {
+        if let Some(weekday) = parse_weekday(rest) {
+            let mut d = base_date + Duration::days(1);
+            while d.weekday() != weekday {
+                d += Duration::days(1);
+            }
+            return Ok(d);
+        }
+    }
+    if let Some(weekday) = parse_weekday(&s_clean) {
+        let mut d = base_date + Duration::days(1);
+        while d.weekday() != weekday {
+            d += Duration::days(1);
+        }
+        return Ok(d);
+    }
+    Err(anyhow!("Cannot parse date from '{}'", s))
+}
+
 pub fn parse_time(s: &str) -> Result<NaiveTime> {
     let s = s.trim().to_lowercase();
     if s.is_empty() {
