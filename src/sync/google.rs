@@ -371,7 +371,7 @@ pub struct GoogleEventsListResponse {
     pub next_page_token: Option<String>,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct GoogleApiEvent {
     pub id: Option<String>,
     #[serde(rename = "iCalUID")]
@@ -382,9 +382,11 @@ pub struct GoogleApiEvent {
     pub status: Option<String>,
     pub start: Option<GoogleApiEventDateTime>,
     pub end: Option<GoogleApiEventDateTime>,
+    pub created: Option<String>,
+    pub updated: Option<String>,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct GoogleApiEventDateTime {
     #[serde(rename = "dateTime")]
     pub date_time: Option<String>,
@@ -477,10 +479,11 @@ pub fn fetch_calendar_list() -> Result<Vec<GoogleCalendarInfo>> {
 }
 
 /// Creates an event in Google Calendar and returns the assigned remote event ID
+/// Creates an event in Google Calendar and returns the assigned remote event ID and updated timestamp
 pub fn create_remote_event(
     google_cal_id: &str,
     event: &crate::store::ics::Event,
-) -> Result<String> {
+) -> Result<(String, chrono::DateTime<chrono::Utc>)> {
     let mut tokens = load_google_tokens()?;
     let offset = chrono::Local::now().offset().to_string();
 
@@ -576,19 +579,26 @@ pub fn create_remote_event(
     #[derive(serde::Deserialize)]
     struct CreatedResponse {
         id: String,
+        updated: Option<String>,
     }
 
     let resp: CreatedResponse = serde_json::from_str(&stdout_str)
         .map_err(|e| anyhow::anyhow!("Failed to parse created event ({}): {}", e, stdout_str))?;
 
-    Ok(resp.id)
+    let updated_dt = resp
+        .updated
+        .and_then(|u| chrono::DateTime::parse_from_rfc3339(&u).ok())
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(chrono::Utc::now);
+
+    Ok((resp.id, updated_dt))
 }
 
-/// Updates an existing event in Google Calendar
+/// Updates an existing event in Google Calendar and returns the updated timestamp
 pub fn update_remote_event(
     google_cal_id: &str,
     event: &crate::store::ics::Event,
-) -> Result<()> {
+) -> Result<chrono::DateTime<chrono::Utc>> {
     let mut tokens = load_google_tokens()?;
     let offset = chrono::Local::now().offset().to_string();
 
@@ -678,11 +688,28 @@ pub fn update_remote_event(
         stdout_str = String::from_utf8_lossy(&retry_out.stdout).into_owned();
     }
 
+    if stdout_str.contains("notFound") || stdout_str.contains("404") {
+        let (_id, updated) = create_remote_event(google_cal_id, event)?;
+        return Ok(updated);
+    }
+
     if stdout_str.contains(r#""error""#) {
         bail!("Google Calendar API error: {}", stdout_str);
     }
 
-    Ok(())
+    #[derive(serde::Deserialize)]
+    struct UpdatedResponse {
+        updated: Option<String>,
+    }
+
+    let updated_dt = serde_json::from_str::<UpdatedResponse>(&stdout_str)
+        .ok()
+        .and_then(|r| r.updated)
+        .and_then(|u| chrono::DateTime::parse_from_rfc3339(&u).ok())
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(chrono::Utc::now);
+
+    Ok(updated_dt)
 }
 
 /// Deletes an event in Google Calendar
@@ -719,6 +746,60 @@ pub fn delete_remote_event(google_cal_id: &str, event_id: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Default, Debug)]
+struct PendingDeletions {
+    deletions: Vec<(String, String)>,
+}
+
+fn pending_deletions_path() -> Result<std::path::PathBuf> {
+    let dir = crate::config::Config::state_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.join("pending_deletions.json"))
+}
+
+pub fn record_pending_deletion(remote_cal_id: &str, uid: &str) -> Result<()> {
+    let path = pending_deletions_path()?;
+    let mut data: PendingDeletions = if path.exists() {
+        let s = std::fs::read_to_string(&path)?;
+        serde_json::from_str(&s).unwrap_or_default()
+    } else {
+        PendingDeletions::default()
+    };
+    if !data.deletions.iter().any(|(c, u)| c == remote_cal_id && u == uid) {
+        data.deletions.push((remote_cal_id.to_string(), uid.to_string()));
+        let s = serde_json::to_string(&data)?;
+        std::fs::write(&path, s)?;
+    }
+    Ok(())
+}
+
+pub fn process_pending_deletions(remote_cal_id: &str) -> Result<()> {
+    let path = pending_deletions_path()?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let s = std::fs::read_to_string(&path)?;
+    let mut data: PendingDeletions = serde_json::from_str(&s).unwrap_or_default();
+    let mut remaining = Vec::new();
+
+    for (cal_id, uid) in data.deletions {
+        if cal_id == remote_cal_id {
+            if let Err(e) = delete_remote_event(&cal_id, &uid) {
+                if !e.to_string().contains("404") && !e.to_string().contains("notFound") {
+                    remaining.push((cal_id, uid));
+                }
+            }
+        } else {
+            remaining.push((cal_id, uid));
+        }
+    }
+
+    data.deletions = remaining;
+    let s = serde_json::to_string(&data)?;
+    std::fs::write(&path, s)?;
+    Ok(())
+}
+
 pub struct GoogleCalendarClient {
     pub calendar_id: String,
     pub auth_service: Option<String>,
@@ -733,8 +814,9 @@ impl GoogleCalendarClient {
     }
 
     /// Sync local .ics files with Google Calendar API for a specific remote calendar ID.
-    /// Returns the number of events synchronized.
-    pub fn sync(&self, remote_cal_id: &str) -> Result<usize> {
+    /// Performs true two-way synchronization with last-modified conflict resolution.
+    /// Returns the number of events synchronized (pulled, pushed, or updated).
+    pub fn sync(&self, remote_cal_id: &str, read_only: bool) -> Result<usize> {
         if self.calendar_id.is_empty() {
             bail!("Google calendar ID cannot be empty");
         }
@@ -744,6 +826,23 @@ impl GoogleCalendarClient {
 
         let cal_dir = crate::config::Config::calendars_dir()?.join(&self.calendar_id);
         std::fs::create_dir_all(&cal_dir)?;
+
+        // Process any queued offline deletions
+        let _ = process_pending_deletions(remote_cal_id);
+
+        // 1. Load all local events in cal_dir
+        let mut local_events = std::collections::HashMap::new();
+        if cal_dir.exists() {
+            for entry in std::fs::read_dir(&cal_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if path.extension().map(|e| e == "ics").unwrap_or(false)
+                    && let Ok(event) = crate::store::ics::IcsParser::parse_file(&path, &self.calendar_id)
+                {
+                    local_events.insert(event.uid.clone(), event);
+                }
+            }
+        }
 
         let now = chrono::Utc::now();
         let time_min = (now - chrono::Duration::days(180)).to_rfc3339();
@@ -755,7 +854,7 @@ impl GoogleCalendarClient {
 
         loop {
             let mut url = format!(
-                "https://www.googleapis.com/calendar/v3/calendars/{}/events?singleEvents=true&timeMin={}&timeMax={}&maxResults=250",
+                "https://www.googleapis.com/calendar/v3/calendars/{}/events?singleEvents=true&timeMin={}&timeMax={}&showDeleted=true&maxResults=250",
                 url_encode(remote_cal_id),
                 url_encode(&time_min),
                 url_encode(&time_max),
@@ -776,7 +875,6 @@ impl GoogleCalendarClient {
                 .map_err(|e| anyhow::anyhow!("Failed to fetch Google Calendar events via curl: {}", e))?;
             let stdout_str = String::from_utf8_lossy(&output.stdout);
 
-            // Handle 401 Unauthorized / invalid credentials by attempting token refresh
             if stdout_str.contains("UNAUTHENTICATED")
                 || stdout_str.contains("Invalid Credentials")
                 || stdout_str.contains("authError")
@@ -784,7 +882,7 @@ impl GoogleCalendarClient {
                 if !token_refreshed {
                     token_refreshed = true;
                     refresh_access_token(&mut tokens)?;
-                    continue; // Retry with new access token
+                    continue;
                 } else {
                     bail!("Google authentication failed even after refreshing access token: {}", stdout_str);
                 }
@@ -804,60 +902,146 @@ impl GoogleCalendarClient {
                         None => continue,
                     };
 
-                    if item.status.as_deref() == Some("cancelled") {
-                        let _ = crate::store::ics::IcsParser::delete_file(&uid, &cal_dir);
-                        continue;
+                    let is_cancelled = item.status.as_deref() == Some("cancelled");
+                    let remote_updated = item
+                        .updated
+                        .as_deref()
+                        .and_then(|u| chrono::DateTime::parse_from_rfc3339(u).ok())
+                        .map(|d| d.with_timezone(&chrono::Utc));
+                    let remote_created = item
+                        .created
+                        .as_deref()
+                        .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
+                        .map(|d| d.with_timezone(&chrono::Utc));
+
+                    let mut matched_key = None;
+                    if local_events.contains_key(&uid) {
+                        matched_key = Some(uid.clone());
+                    } else if let Some(ref ical) = item.ical_uid {
+                        for (k, v) in &local_events {
+                            if v.uid == *ical {
+                                matched_key = Some(k.clone());
+                                break;
+                            }
+                        }
                     }
 
-                    let (start, all_day) = if let Some(st) = &item.start {
-                        if let Some(dt_str) = &st.date_time {
-                            let dt = chrono::DateTime::parse_from_rfc3339(dt_str)
-                                .map(|d| d.naive_local())
-                                .or_else(|_| chrono::NaiveDateTime::parse_from_str(dt_str, "%Y-%m-%dT%H:%M:%S"))
-                                .map_err(|e| anyhow::anyhow!("Failed to parse start dateTime '{}': {}", dt_str, e))?;
-                            (dt, false)
-                        } else if let Some(d_str) = &st.date {
-                            let d = chrono::NaiveDate::parse_from_str(d_str, "%Y-%m-%d")
-                                .map_err(|e| anyhow::anyhow!("Failed to parse start date '{}': {}", d_str, e))?;
-                            (d.and_hms_opt(0, 0, 0).unwrap_or_default(), true)
-                        } else {
+                    if let Some(key) = matched_key {
+                        let local_ev = local_events.remove(&key).unwrap();
+
+                        if is_cancelled {
+                            let should_delete = match (local_ev.last_modified, remote_updated) {
+                                (Some(local_mod), Some(rem_mod)) => rem_mod >= local_mod,
+                                _ => true,
+                            };
+
+                            if should_delete {
+                                let _ = crate::store::ics::IcsParser::delete_file(&local_ev.uid, &cal_dir);
+                                total_synced += 1;
+                            } else if !read_only {
+                                if let Ok((new_id, new_up)) = create_remote_event(remote_cal_id, &local_ev) {
+                                    if new_id != local_ev.uid {
+                                        let _ = crate::store::ics::IcsParser::delete_file(&local_ev.uid, &cal_dir);
+                                        let mut ev = local_ev.clone();
+                                        ev.uid = new_id;
+                                        ev.last_modified = Some(new_up);
+                                        let _ = crate::store::ics::IcsParser::write_to_file(&ev, &cal_dir);
+                                    }
+                                    total_synced += 1;
+                                }
+                            }
                             continue;
                         }
-                    } else {
-                        continue;
-                    };
 
-                    let end = if let Some(en) = &item.end {
-                        if let Some(dt_str) = &en.date_time {
-                            chrono::DateTime::parse_from_rfc3339(dt_str)
-                                .map(|d| d.naive_local())
-                                .or_else(|_| chrono::NaiveDateTime::parse_from_str(dt_str, "%Y-%m-%dT%H:%M:%S"))
-                                .unwrap_or_else(|_| start + chrono::Duration::hours(1))
-                        } else if let Some(d_str) = &en.date {
-                            chrono::NaiveDate::parse_from_str(d_str, "%Y-%m-%d")
-                                .map(|d| d.and_hms_opt(0, 0, 0).unwrap_or_default())
-                                .unwrap_or_else(|_| start + chrono::Duration::days(1))
-                        } else {
-                            start + chrono::Duration::hours(1)
+                        if let Ok((rem_start, rem_all_day)) = parse_google_datetime(&item)
+                            && let Ok(rem_end) = parse_google_end_datetime(&item, rem_start, rem_all_day)
+                        {
+                            let rem_summary = item.summary.as_deref().unwrap_or("(No title)");
+                            let rem_desc = item.description.as_deref().unwrap_or("");
+                            let rem_loc = item.location.as_deref().unwrap_or("");
+                            let loc_desc = local_ev.description.as_deref().unwrap_or("");
+                            let loc_loc = local_ev.location.as_deref().unwrap_or("");
+
+                            let content_identical = local_ev.summary == rem_summary
+                                && loc_desc == rem_desc
+                                && loc_loc == rem_loc
+                                && local_ev.start == rem_start
+                                && local_ev.end == rem_end
+                                && local_ev.all_day == rem_all_day;
+
+                            if content_identical {
+                                // Content is identical, ensure local timestamp matches remote
+                                if local_ev.last_modified != remote_updated {
+                                    let mut synced_ev = local_ev.clone();
+                                    synced_ev.last_modified = remote_updated;
+                                    let _ = crate::store::ics::IcsParser::write_to_file(&synced_ev, &cal_dir);
+                                }
+                                continue;
+                            }
+
+                            // Content differs! Conflict resolution based on timestamps
+                            let is_local_newer = match (local_ev.last_modified, remote_updated) {
+                                (Some(local_mod), Some(rem_mod)) => local_mod > rem_mod + chrono::Duration::seconds(2),
+                                (Some(_), None) => true,
+                                _ => false,
+                            };
+
+                            if is_local_newer && !read_only {
+                                // Local has newer changes -> push to Google
+                                match update_remote_event(remote_cal_id, &local_ev) {
+                                    Ok(new_up) => {
+                                        let mut updated_ev = local_ev.clone();
+                                        updated_ev.last_modified = Some(new_up);
+                                        let _ = crate::store::ics::IcsParser::write_to_file(&updated_ev, &cal_dir);
+                                        total_synced += 1;
+                                    }
+                                    Err(e) => {
+                                        eprintln!("Warning: Failed to update event on Google: {}", e);
+                                    }
+                                }
+                            } else {
+                                // Remote is newer (or tie) -> pull from Google
+                                let event = crate::store::ics::Event {
+                                    uid: uid.clone(),
+                                    calendar_id: self.calendar_id.clone(),
+                                    summary: rem_summary.to_string(),
+                                    description: item.description,
+                                    location: item.location,
+                                    start: rem_start,
+                                    end: rem_end,
+                                    all_day: rem_all_day,
+                                    rrule: None,
+                                    last_modified: remote_updated,
+                                    created: remote_created,
+                                };
+                                if local_ev.uid != event.uid {
+                                    let _ = crate::store::ics::IcsParser::delete_file(&local_ev.uid, &cal_dir);
+                                }
+                                crate::store::ics::IcsParser::write_to_file(&event, &cal_dir)?;
+                                total_synced += 1;
+                            }
                         }
-                    } else {
-                        start + chrono::Duration::hours(1)
-                    };
-
-                    let event = crate::store::ics::Event {
-                        uid,
-                        calendar_id: self.calendar_id.clone(),
-                        summary: item.summary.unwrap_or_else(|| "(No title)".to_string()),
-                        description: item.description,
-                        location: item.location,
-                        start,
-                        end,
-                        all_day,
-                        rrule: None,
-                    };
-
-                    crate::store::ics::IcsParser::write_to_file(&event, &cal_dir)?;
-                    total_synced += 1;
+                    } else if !is_cancelled {
+                        if let Ok((start, all_day)) = parse_google_datetime(&item)
+                            && let Ok(end) = parse_google_end_datetime(&item, start, all_day)
+                        {
+                            let event = crate::store::ics::Event {
+                                uid,
+                                calendar_id: self.calendar_id.clone(),
+                                summary: item.summary.unwrap_or_else(|| "(No title)".to_string()),
+                                description: item.description,
+                                location: item.location,
+                                start,
+                                end,
+                                all_day,
+                                rrule: None,
+                                last_modified: remote_updated,
+                                created: remote_created,
+                            };
+                            crate::store::ics::IcsParser::write_to_file(&event, &cal_dir)?;
+                            total_synced += 1;
+                        }
+                    }
                 }
             }
 
@@ -870,7 +1054,80 @@ impl GoogleCalendarClient {
             break;
         }
 
+        if !read_only {
+            for (_uid, local_ev) in local_events {
+                // Only push events newly created locally in calres (identifiable by standard UUID format)
+                if uuid::Uuid::parse_str(&local_ev.uid).is_ok() {
+                    match create_remote_event(remote_cal_id, &local_ev) {
+                        Ok((new_id, new_up)) => {
+                            let _ = crate::store::ics::IcsParser::delete_file(&local_ev.uid, &cal_dir);
+                            let mut ev = local_ev.clone();
+                            ev.uid = new_id;
+                            ev.last_modified = Some(new_up);
+                            let _ = crate::store::ics::IcsParser::write_to_file(&ev, &cal_dir);
+                            total_synced += 1;
+                        }
+                        Err(e) => {
+                            eprintln!("Warning: Failed to push local event '{}' to Google: {}", local_ev.summary, e);
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(total_synced)
+    }
+}
+
+fn parse_google_datetime(item: &GoogleApiEvent) -> Result<(chrono::NaiveDateTime, bool)> {
+    if let Some(st) = &item.start {
+        if let Some(dt_str) = &st.date_time {
+            let dt = chrono::DateTime::parse_from_rfc3339(dt_str)
+                .map(|d| d.with_timezone(&chrono::Local).naive_local())
+                .or_else(|_| chrono::NaiveDateTime::parse_from_str(dt_str, "%Y-%m-%dT%H:%M:%S"))
+                .map_err(|e| anyhow::anyhow!("Failed to parse start dateTime '{}': {}", dt_str, e))?;
+            Ok((dt, false))
+        } else if let Some(d_str) = &st.date {
+            let d = chrono::NaiveDate::parse_from_str(d_str, "%Y-%m-%d")
+                .map_err(|e| anyhow::anyhow!("Failed to parse start date '{}': {}", d_str, e))?;
+            Ok((d.and_hms_opt(0, 0, 0).unwrap_or_default(), true))
+        } else {
+            bail!("Start date/time missing")
+        }
+    } else {
+        bail!("Start field missing")
+    }
+}
+
+fn parse_google_end_datetime(
+    item: &GoogleApiEvent,
+    start: chrono::NaiveDateTime,
+    all_day: bool,
+) -> Result<chrono::NaiveDateTime> {
+    if let Some(en) = &item.end {
+        if let Some(dt_str) = &en.date_time {
+            let dt = chrono::DateTime::parse_from_rfc3339(dt_str)
+                .map(|d| d.with_timezone(&chrono::Local).naive_local())
+                .or_else(|_| chrono::NaiveDateTime::parse_from_str(dt_str, "%Y-%m-%dT%H:%M:%S"))
+                .unwrap_or_else(|_| start + chrono::Duration::hours(1));
+            Ok(dt)
+        } else if let Some(d_str) = &en.date {
+            let d = chrono::NaiveDate::parse_from_str(d_str, "%Y-%m-%d")
+                .map_err(|e| anyhow::anyhow!("Failed to parse end date '{}': {}", d_str, e))?;
+            Ok(d.and_hms_opt(0, 0, 0).unwrap_or_default())
+        } else {
+            Ok(if all_day {
+                start + chrono::Duration::days(1)
+            } else {
+                start + chrono::Duration::hours(1)
+            })
+        }
+    } else {
+        Ok(if all_day {
+            start + chrono::Duration::days(1)
+        } else {
+            start + chrono::Duration::hours(1)
+        })
     }
 }
 

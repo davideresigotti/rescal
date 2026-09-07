@@ -1,6 +1,6 @@
 use crate::store::ics::Event;
 use crate::store::Store;
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use std::time::{Duration as StdDuration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,46 +24,46 @@ pub enum ModalState {
         title: String,
     },
     AddEvent {
+        active_field: usize,
         title: String,
         date_str: String,
         time_str: String,
         end_time_str: String,
         duration_str: String,
         location_str: String,
-        active_field: usize,
         field_pristine: bool,
     },
     CopyEvent {
-        calendar_id: String,
+        active_field: usize,
         title: String,
         date_str: String,
         time_str: String,
         end_time_str: String,
         duration_str: String,
+        calendar_id: String,
         location_str: String,
-        active_field: usize,
         field_pristine: bool,
     },
     DuplicateEvent {
-        calendar_id: String,
+        active_field: usize,
         title: String,
         date_str: String,
         time_str: String,
         end_time_str: String,
         duration_str: String,
+        calendar_id: String,
         location_str: String,
-        active_field: usize,
         field_pristine: bool,
     },
     EditEvent {
         uid: String,
+        active_field: usize,
         title: String,
         date_str: String,
         time_str: String,
         end_time_str: String,
         duration_str: String,
         location_str: String,
-        active_field: usize,
         field_pristine: bool,
     },
 }
@@ -87,6 +87,10 @@ pub struct App {
     pub yanked_event: Option<Event>,
     /// Interactive paste cursor time on timeline (Yank Mode)
     pub paste_cursor_time: Option<NaiveTime>,
+    /// Background synchronization flag
+    pub is_syncing: bool,
+    pub sync_rx: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
+    pub sync_spinner_idx: usize,
 }
 
 impl App {
@@ -109,9 +113,58 @@ impl App {
             running: true,
             yanked_event: None,
             paste_cursor_time: None,
+            is_syncing: false,
+            sync_rx: None,
+            sync_spinner_idx: 0,
         };
         app.select_nearest_event_to_now();
         app
+    }
+
+    pub fn trigger_sync(&mut self) {
+        if self.is_syncing {
+            self.set_status("Sync already in progress...");
+            return;
+        }
+
+        self.is_syncing = true;
+        self.set_status("Syncing calendars with Google...");
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.sync_rx = Some(rx);
+
+        let mut config = self.store.config.clone();
+        std::thread::spawn(move || {
+            let res = crate::sync::SyncEngine::sync_all(&mut config)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+    }
+
+    pub fn check_sync_status(&mut self) {
+        if let Some(ref rx) = self.sync_rx {
+            match rx.try_recv() {
+                Ok(Ok(count)) => {
+                    self.is_syncing = false;
+                    self.sync_rx = None;
+                    if let Ok(new_store) = crate::store::Store::load(self.store.config.clone()) {
+                        self.store = new_store;
+                    }
+                    self.set_status(format!("✓ Synchronized {} events successfully", count));
+                }
+                Ok(Err(e)) => {
+                    self.is_syncing = false;
+                    self.sync_rx = None;
+                    self.set_status(format!("✗ Sync error: {}", e));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.sync_spinner_idx = (self.sync_spinner_idx + 1) % 10;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.is_syncing = false;
+                    self.sync_rx = None;
+                }
+            }
+        }
     }
 
     #[inline]
@@ -621,11 +674,16 @@ impl App {
                 end,
                 all_day: false,
                 rrule: None,
+                last_modified: Some(Utc::now()),
+                created: Some(Utc::now()),
             };
 
-            let _ = self.store.add_event(event);
+            if let Ok(real_uid) = self.store.add_event(event) {
+                self.selected_event_uid = Some(real_uid);
+            } else {
+                self.selected_event_uid = Some(uid);
+            }
             self.selected_date = date;
-            self.selected_event_uid = Some(uid);
             self.set_status("Event created");
         }
         self.modal = ModalState::None;
@@ -707,11 +765,16 @@ impl App {
             end: new_end,
             all_day: yanked.all_day,
             rrule: yanked.rrule.clone(),
+            last_modified: Some(Utc::now()),
+            created: Some(Utc::now()),
         };
 
-        let _ = self.store.add_event(new_event);
+        if let Ok(real_uid) = self.store.add_event(new_event) {
+            self.selected_event_uid = Some(real_uid);
+        } else {
+            self.selected_event_uid = Some(new_uid);
+        }
         self.selected_date = target_date;
-        self.selected_event_uid = Some(new_uid);
         self.paste_cursor_time = None;
         self.set_status(format!(
             "Pasted: \"{}\" at {} {}",
@@ -812,11 +875,16 @@ impl App {
                 end,
                 all_day: false,
                 rrule: None,
+                last_modified: Some(Utc::now()),
+                created: Some(Utc::now()),
             };
 
-            let _ = self.store.add_event(event);
+            if let Ok(real_uid) = self.store.add_event(event) {
+                self.selected_event_uid = Some(real_uid);
+            } else {
+                self.selected_event_uid = Some(uid);
+            }
             self.selected_date = date;
-            self.selected_event_uid = Some(uid);
             self.set_status(format!("Event duplicated: \"{}\"", summary));
         }
         self.modal = ModalState::None;
@@ -917,6 +985,8 @@ impl App {
                 end,
                 all_day: existing.all_day,
                 rrule: existing.rrule.clone(),
+                last_modified: Some(Utc::now()),
+                created: existing.created,
             };
 
             let _ = self.store.update_event(updated);

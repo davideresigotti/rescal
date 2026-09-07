@@ -52,8 +52,9 @@ EXAMPLES:
     calres delete <UID>                   Delete event by UID
     calres delete <UID> -c work           Delete event from a specific calendar
 
-  9. Calendar Synchronization:
-    calres sync                           Trigger two-way sync with remote providers
+  9. Calendar Synchronization & Reload:
+    calres reload / calres sync           Trigger two-way sync with remote providers (pull & push)
+    calres -r                             Quick sync/reload flag
 
   10. Provider Authentication & Setup:
     calres login                          Interactive login (Google Calendar / CalDAV)
@@ -85,6 +86,7 @@ TUI KEYBINDINGS SUMMARY:
                      p: Paste yanked event at target date & hour
   Actions:           d / c: Duplicate event modal  x: Delete event
                      a: Add event modal            e: Edit selected event modal
+                     r / s: Reload & synchronize calendars
                      /: Search events              ?: Help modal  q: Quit";
 
 #[derive(Parser, Debug)]
@@ -103,6 +105,10 @@ struct Cli {
     /// Show this week's schedule and exit immediately
     #[arg(short = 'w', long = "week")]
     week: bool,
+
+    /// Synchronize/reload all calendars with remote providers and exit
+    #[arg(short = 'r', long = "reload")]
+    reload: bool,
 
     /// Subcommand or natural language event string
     #[command(subcommand)]
@@ -233,9 +239,10 @@ EXAMPLES:
     },
 
     /// Trigger remote calendar synchronization (Google Calendar / CalDAV)
-    #[command(after_help = "\
+    #[command(alias = "reload", after_help = "\
 EXAMPLES:
-  calres sync")]
+  calres sync
+  calres reload")]
     Sync {
         /// Optional trailing text for natural language fallback (e.g. `c sync database tomorrow at 10am`)
         #[arg(trailing_var_arg = true)]
@@ -303,6 +310,14 @@ fn main() -> Result<()> {
 
     if !matches!(cli.command, Some(Commands::Login { .. })) {
         ensure_initial_sync(&mut store)?;
+    }
+
+    // 0. Fast path: reload / sync
+    if cli.reload {
+        println!("Synchronizing remote calendars...");
+        let count = SyncEngine::sync_all(&mut store.config)?;
+        println!("Synchronization complete. Total events synchronized: {}.", count);
+        return Ok(());
     }
 
     // 1. Fast path: today
@@ -411,8 +426,8 @@ fn main() -> Result<()> {
                     return CliRunner::add_from_natural(&mut store, &full_text);
                 }
                 println!("Synchronizing remote calendars...");
-                SyncEngine::sync_all(&mut store.config)?;
-                println!("Synchronization complete.");
+                let count = SyncEngine::sync_all(&mut store.config)?;
+                println!("Synchronization complete. Total events synchronized: {}.", count);
                 return Ok(());
             }
         }

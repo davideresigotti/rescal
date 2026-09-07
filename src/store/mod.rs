@@ -59,8 +59,9 @@ impl Store {
         if let Some(gcal) = is_google {
             let remote_cal_id = gcal.url.as_deref().unwrap_or("primary");
             match crate::sync::google::create_remote_event(remote_cal_id, &event) {
-                Ok(remote_id) => {
+                Ok((remote_id, remote_updated)) => {
                     event.uid = remote_id;
+                    event.last_modified = Some(remote_updated);
                 }
                 Err(e) => {
                     eprintln!("Warning: Failed to sync event to Google Calendar: {}", e);
@@ -76,14 +77,17 @@ impl Store {
     }
 
     /// Update an existing event, rewrite .ics file, and update in-memory index.
-    pub fn update_event(&mut self, event: Event) -> Result<()> {
+    pub fn update_event(&mut self, mut event: Event) -> Result<()> {
+        event.touch();
         let is_google = self.config.calendars.iter().find(|c| {
             c.id == event.calendar_id && c.calendar_type == crate::config::CalendarType::Google
         });
 
         if let Some(gcal) = is_google {
             let remote_cal_id = gcal.url.as_deref().unwrap_or("primary");
-            let _ = crate::sync::google::update_remote_event(remote_cal_id, &event);
+            if let Ok(updated_time) = crate::sync::google::update_remote_event(remote_cal_id, &event) {
+                event.last_modified = Some(updated_time);
+            }
         }
 
         let cal_dir = self.config.calendar_dir(&event.calendar_id)?;
@@ -100,7 +104,9 @@ impl Store {
 
         if let Some(gcal) = is_google {
             let remote_cal_id = gcal.url.as_deref().unwrap_or("primary");
-            let _ = crate::sync::google::delete_remote_event(remote_cal_id, uid);
+            if let Err(_e) = crate::sync::google::delete_remote_event(remote_cal_id, uid) {
+                let _ = crate::sync::google::record_pending_deletion(remote_cal_id, uid);
+            }
         }
 
         let cal_dir = self.config.calendar_dir(calendar_id)?;

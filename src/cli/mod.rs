@@ -4,7 +4,7 @@ pub mod stdout;
 use crate::config::{CalendarConfig, Config};
 use crate::store::{Event, Store};
 use anyhow::{Context, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Utc};
 use parser::{parse_duration, parse_natural_event, parse_time};
 use stdout::StdoutPrinter;
 use uuid::Uuid;
@@ -25,6 +25,8 @@ pub fn is_reserved_flag(candidate: &str) -> bool {
         "t" | "today"
             | "w"
             | "week"
+            | "r"
+            | "reload"
             | "h"
             | "help"
             | "V"
@@ -336,6 +338,8 @@ impl CliRunner {
             end: new_end,
             all_day: existing.all_day,
             rrule: existing.rrule.clone(),
+            last_modified: Some(Utc::now()),
+            created: Some(Utc::now()),
         };
 
         store.add_event(new_event.clone())?;
@@ -389,6 +393,8 @@ impl CliRunner {
             end: parsed.end,
             all_day: false,
             rrule: None,
+            last_modified: Some(Utc::now()),
+            created: Some(Utc::now()),
         };
 
         store.add_event(event.clone())?;
@@ -476,6 +482,8 @@ impl CliRunner {
             end,
             all_day: false,
             rrule: None,
+            last_modified: Some(Utc::now()),
+            created: Some(Utc::now()),
         };
 
         store.add_event(event.clone())?;

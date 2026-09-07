@@ -179,12 +179,21 @@ Interactively prompts for the calendar provider to sync with (e.g. Google Calend
 
 ---
 
-## 6. Remote Synchronization
+## 6. Remote Synchronization & Reload
 
 ```bash
+calres reload
 calres sync
+calres -r
+calres --reload
+c reload
+c -r
 ```
-Triggers a sync across all configured remote calendars (CalDAV / Google Calendar) non-blockingly.
+Performs an intelligent two-way synchronization across all configured remote calendars (Google Calendar and CalDAV) using last-modified timestamps:
+- **Pulls from Remote**: When an event was updated or created in Google Calendar more recently than locally, pulls the remote changes and updates the local `.ics` file.
+- **Pushes to Remote**: When an event was created or updated locally in `calres` (e.g. resized with `Ctrl+j/k`, shifted with `Shift+J/K`, edited with `e`, created offline) more recently than on Google, pushes the update to Google Calendar.
+- **Remote Deletions**: Deletes local events when they have been cancelled/deleted in Google Calendar.
+- **Offline Deletions**: Queues offline deletions in `$XDG_STATE_HOME/calres/pending_deletions.json` and purges them on Google Calendar once online.
 
 ---
 

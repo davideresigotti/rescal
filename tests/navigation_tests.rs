@@ -160,6 +160,8 @@ fn test_edit_modal_lifecycle() {
         end,
         all_day: false,
         rrule: None,
+        last_modified: None,
+        created: None,
     };
     app.store.index.insert(event);
     app.selected_date = date;
@@ -403,6 +405,8 @@ fn test_copy_event_modal_and_c_key() {
         end,
         all_day: false,
         rrule: None,
+        last_modified: None,
+        created: None,
     };
     app.store.index.insert(original);
     app.selected_date = date1;
@@ -503,6 +507,8 @@ fn test_yank_and_paste_with_hourly_movement() {
         end,
         all_day: false,
         rrule: None,
+        last_modified: None,
+        created: None,
     };
     app.store.index.insert(original);
     app.selected_date = date_mon;
@@ -587,6 +593,8 @@ fn test_x_delete_and_d_duplicate_keys() {
         end,
         all_day: false,
         rrule: None,
+        last_modified: None,
+        created: None,
     };
     app.store.index.insert(ev);
     app.selected_date = date;
@@ -603,6 +611,31 @@ fn test_x_delete_and_d_duplicate_keys() {
     // Press 'd' to trigger duplicate modal
     handle_key(&mut app, KeyEvent::new(KeyCode::Char('d'), KeyModifiers::empty()));
     assert!(matches!(app.modal, ModalState::DuplicateEvent { .. } | ModalState::CopyEvent { .. }));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_r_key_triggers_sync() {
+    use calres::tui::events::handle_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut config = Config::default();
+    config.custom_data_dir = Some(tmp_dir.clone());
+    let store = Store {
+        index: calres::store::EventIndex::new(),
+        config,
+    };
+
+    let mut app = App::new(store);
+    assert!(!app.is_syncing);
+
+    // Press 'r' to trigger sync
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('r'), KeyModifiers::empty()));
+    assert!(app.is_syncing);
+    assert!(app.sync_rx.is_some());
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

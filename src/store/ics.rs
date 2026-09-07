@@ -14,6 +14,8 @@ pub struct Event {
     pub end: NaiveDateTime,
     pub all_day: bool,
     pub rrule: Option<String>,
+    pub last_modified: Option<DateTime<Utc>>,
+    pub created: Option<DateTime<Utc>>,
 }
 
 impl Event {
@@ -24,6 +26,7 @@ impl Event {
         start: NaiveDateTime,
         end: NaiveDateTime,
     ) -> Self {
+        let now = Utc::now();
         Self {
             uid,
             calendar_id,
@@ -34,7 +37,13 @@ impl Event {
             end,
             all_day: false,
             rrule: None,
+            last_modified: Some(now),
+            created: Some(now),
         }
+    }
+
+    pub fn touch(&mut self) {
+        self.last_modified = Some(Utc::now());
     }
 
     pub fn duration_minutes(&self) -> i64 {
@@ -48,6 +57,7 @@ impl Event {
         let new_end = self.end + Duration::minutes(delta_minutes);
         if (new_end - self.start).num_minutes() >= 15 {
             self.end = new_end;
+            self.last_modified = Some(Utc::now());
             true
         } else {
             false
@@ -60,6 +70,7 @@ impl Event {
         let dur = self.end - self.start;
         self.start += Duration::minutes(delta_minutes);
         self.end = self.start + dur;
+        self.last_modified = Some(Utc::now());
     }
 
     /// Shift event to previous or next day by delta_days (e.g. -1 or +1),
@@ -68,6 +79,7 @@ impl Event {
         let dur = self.end - self.start;
         self.start += Duration::days(delta_days);
         self.end = self.start + dur;
+        self.last_modified = Some(Utc::now());
     }
 
     /// Checks if this event (or its recurrence rule) occurs on `target_date`.
@@ -112,6 +124,9 @@ impl IcsParser {
         let mut end = None;
         let mut all_day = false;
         let mut rrule = None;
+        let mut last_modified = None;
+        let mut created = None;
+        let mut dtstamp = None;
 
         let mut in_vevent = false;
 
@@ -139,6 +154,12 @@ impl IcsParser {
                     location = Some(unescape_ics_text(val));
                 } else if key_upper == "RRULE" {
                     rrule = Some(val.to_string());
+                } else if key_upper.starts_with("LAST-MODIFIED") {
+                    last_modified = parse_ics_utc_datetime(val);
+                } else if key_upper.starts_with("CREATED") {
+                    created = parse_ics_utc_datetime(val);
+                } else if key_upper.starts_with("DTSTAMP") {
+                    dtstamp = parse_ics_utc_datetime(val);
                 } else if key_upper.starts_with("DTSTART") {
                     let (dt, is_all_day) = parse_ics_datetime(val, key)?;
                     start = Some(dt);
@@ -160,6 +181,8 @@ impl IcsParser {
             }
         });
 
+        let last_modified = last_modified.or(dtstamp).or(created);
+
         Ok(Event {
             uid,
             calendar_id: calendar_id.to_string(),
@@ -174,11 +197,25 @@ impl IcsParser {
             end,
             all_day,
             rrule,
+            last_modified,
+            created,
         })
     }
 
     pub fn serialize_to_ics(event: &Event) -> String {
-        let now = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let now_utc = Utc::now();
+        let dtstamp = event.last_modified.unwrap_or(now_utc).format("%Y%m%dT%H%M%SZ").to_string();
+        let last_mod_line = if let Some(lm) = event.last_modified {
+            format!("LAST-MODIFIED:{}\r\n", lm.format("%Y%m%dT%H%M%SZ"))
+        } else {
+            format!("LAST-MODIFIED:{}\r\n", dtstamp)
+        };
+        let created_line = if let Some(c) = event.created {
+            format!("CREATED:{}\r\n", c.format("%Y%m%dT%H%M%SZ"))
+        } else {
+            format!("CREATED:{}\r\n", dtstamp)
+        };
+
         let dtstart = if event.all_day {
             format!("DTSTART;VALUE=DATE:{}", event.start.format("%Y%m%d"))
         } else {
@@ -215,6 +252,7 @@ impl IcsParser {
              BEGIN:VEVENT\r\n\
              UID:{}\r\n\
              DTSTAMP:{}\r\n\
+             {}{}\
              {}\r\n\
              {}\r\n\
              SUMMARY:{}\r\n\
@@ -222,7 +260,7 @@ impl IcsParser {
              STATUS:CONFIRMED\r\n\
              END:VEVENT\r\n\
              END:VCALENDAR\r\n",
-            event.uid, now, dtstart, dtend, summary_escaped, desc_line, loc_line, rrule_line
+            event.uid, dtstamp, created_line, last_mod_line, dtstart, dtend, summary_escaped, desc_line, loc_line, rrule_line
         )
     }
 
@@ -305,6 +343,22 @@ fn parse_ics_datetime(val: &str, prop_header: &str) -> Result<(NaiveDateTime, bo
     }
 
     Err(anyhow!("Unsupported ICS datetime format: '{}'", val))
+}
+
+pub fn parse_ics_utc_datetime(val: &str) -> Option<DateTime<Utc>> {
+    let clean = val.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(clean) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    let s = clean.trim_end_matches('Z');
+    if let Ok(dt) = NaiveDateTime::parse_from_str(s, "%Y%m%dT%H%M%S") {
+        Some(DateTime::from_naive_utc_and_offset(dt, Utc))
+    } else if let Ok(d) = NaiveDate::parse_from_str(s, "%Y%m%d") {
+        let dt = d.and_hms_opt(0, 0, 0)?;
+        Some(DateTime::from_naive_utc_and_offset(dt, Utc))
+    } else {
+        None
+    }
 }
 
 fn escape_ics_text(text: &str) -> String {

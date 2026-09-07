@@ -520,6 +520,8 @@ fn test_cli_copy_by_uid() {
         end: NaiveDateTime::new(d1, t2),
         all_day: false,
         rrule: None,
+        last_modified: None,
+        created: None,
     };
     store.add_event(orig).unwrap();
 
@@ -545,6 +547,14 @@ fn test_cli_copy_by_uid() {
     assert_ne!(copied.uid, "standup-1");
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_reload_flag_and_reserved_word() {
+    use calres::cli::is_reserved_flag;
+    assert!(is_reserved_flag("r"));
+    assert!(is_reserved_flag("reload"));
+    assert!(!is_reserved_flag("work"));
 }
 
 

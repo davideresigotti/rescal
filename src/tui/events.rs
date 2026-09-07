@@ -9,6 +9,7 @@ pub enum AppEvent {
 }
 
 pub fn handle_event(app: &mut App, timeout: Duration) -> anyhow::Result<()> {
+    app.check_sync_status();
     if event::poll(timeout)? {
         match event::read()? {
             CrosstermEvent::Key(key) => handle_key(app, key),
@@ -16,6 +17,7 @@ pub fn handle_event(app: &mut App, timeout: Duration) -> anyhow::Result<()> {
             _ => {}
         }
     }
+    app.check_sync_status();
     Ok(())
 }
 
@@ -589,7 +591,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             app.modal = ModalState::Help;
         }
         KeyCode::Char('r') | KeyCode::Char('s') => {
-            app.set_status("Calendar synchronization triggered");
+            app.trigger_sync();
         }
         _ => {}
     }

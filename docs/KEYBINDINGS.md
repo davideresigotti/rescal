@@ -66,7 +66,7 @@
 | `a` | Add Event | Opens creation modal (defaults to current time / 60m) |
 | `e` | Edit Event | Opens editing modal for selected event |
 | `/` | Search | Open search / filter input |
-| `r` / `s` | Sync | Trigger background calendar synchronization |
+| `r` / `s` | Reload & Sync | Trigger two-way calendar sync (pull remote changes and push local edits) |
 | `?` | Help | Toggle help overlay |
 
 ---

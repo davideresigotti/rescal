@@ -73,7 +73,9 @@ calres add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
 # Search events (no quotes required)
 calres search Team Standup
 
-# Sync with Google Calendar / CalDAV
+# Reload & Sync with Google Calendar / CalDAV (two-way pull & push)
+calres reload
+calres -r
 calres sync
 
 # Launch the interactive TUI

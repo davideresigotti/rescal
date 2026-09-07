@@ -87,6 +87,19 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
+    if app.is_syncing {
+        const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let spin = SPINNER[app.sync_spinner_idx % SPINNER.len()];
+        let p = Paragraph::new(Span::styled(
+            format!(" {} Syncing calendars with Google...", spin),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+        f.render_widget(p, area);
+        return;
+    }
+
     if app.is_yank_mode() {
         let p = Paragraph::new(Span::styled(
             " ⎘ YANK MODE: [h/l] Move Day  [j/k] Move Hour (whole view)  [p] Paste Event  [Esc] Cancel",
@@ -110,16 +123,16 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 
     let shortcuts = match app.view_mode {
         ViewMode::Day => {
-            "[h/l] Day  [j/k] Events  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [q] Quit"
+            "[h/l] Day  [j/k] Events  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [r] Reload  [q] Quit"
         }
         ViewMode::Week => {
-            "[h/l] Day  [j/k] Events  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [t] Today  [q] Quit"
+            "[h/l] Day  [j/k] Events  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [r] Reload  [t] Today  [q] Quit"
         }
         ViewMode::Month => {
-            "[h/j/k/l] Move  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [t] Today  [q] Quit"
+            "[h/j/k/l] Move  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [r] Reload  [t] Today  [q] Quit"
         }
         ViewMode::Year => {
-            "[h/j/k/l] Navigate  [w/b] Prev/Next Year  [Enter] Month  [q] Quit"
+            "[h/j/k/l] Navigate  [w/b] Prev/Next Year  [Enter] Month  [r] Reload  [q] Quit"
         }
     };
 
@@ -162,6 +175,7 @@ fn render_modals(f: &mut Frame, app: &App) {
                 Line::from("  d                 - Duplicate selected event (prefilled modal)"),
                 Line::from("  x / Del           - Delete selected event (prompts confirmation)"),
                 Line::from("  a / e             - Add event / Edit event"),
+                Line::from("  r / s             - Reload & synchronize with Google Calendar"),
                 Line::from("  Shift+J / Shift+K - Move event later / earlier by 15m (in-place)"),
                 Line::from("  Shift+H / Shift+L - Move event to prev / next day"),
                 Line::from("  Ctrl+j / Ctrl+k   - Extend / shrink duration by 15m (min 15m)"),
