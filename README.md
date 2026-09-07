@@ -44,19 +44,34 @@ cargo build --release
 ./target/release/calres --help
 ```
 
-### Fast CLI Inspection
+### Fast CLI Inspection & Commands
 
 ```bash
-# Print today's events
+# Print comprehensive help with all commands, time formats, and examples
+calres -h
+calres --help
+
+# Print today's events (<10ms)
 calres -t
+calres -work           # filtered for work calendar
 
 # Print this week's events
 calres -w
+calres -work -w        # this week's events for work calendar
 
 # Add an event using natural language (supports flexible times like 17, 1730, 17pm, 5pm, 17:30)
 calres "Team Standup tomorrow at 10am"
 calres "test 2" today at 17
 calres -work "Project sync tomorrow 1730"
+
+# Add an event with explicit flags
+calres add "Architecture Review" -d 2026-09-08 -t 14:00 --dur 1h
+
+# Search events
+calres search "Standup"
+
+# Sync with Google Calendar / CalDAV
+calres sync
 
 # Launch the interactive TUI
 calres

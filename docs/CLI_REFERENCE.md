@@ -4,7 +4,28 @@
 
 ---
 
-## 1. Headless Read Commands
+## 1. Built-in Help & Examples (`-h`, `--help`)
+
+`calres` provides exhaustive, context-aware help directly in the terminal via `-h` or `--help`. The help output lists all available commands, options, supported time formats, and TUI keybindings alongside practical examples:
+
+```bash
+# General CLI help with examples and time formats
+calres -h
+calres --help
+c -h
+
+# Subcommand-specific help with examples
+calres add --help
+calres list --help
+calres delete --help
+calres search --help
+calres sync --help
+calres login --help
+```
+
+---
+
+## 2. Headless Read Commands
 
 Commands executed in headless mode do not enter raw terminal mode or write alternate screen sequences. Startup latency is guaranteed under 10ms.
 
@@ -30,7 +51,7 @@ calres list --date 2026-09-08
 
 ---
 
-## 2. Event Creation
+## 3. Event Creation
 
 ### Natural Language Creation
 If the first positional argument is a string that does not match a subcommand, `calres` parses it using the natural language date/time parser:
@@ -94,7 +115,7 @@ calres add -d 2026-09-08 -t 14:00 --dur 1h "Architecture Review"
 
 ---
 
-## 3. Searching & Deletion
+## 4. Searching & Deletion
 
 ### Search Events
 ```bash
@@ -110,7 +131,7 @@ Permanently removes the event `.ics` file from the local calendar.
 
 ---
 
-## 4. Calendar Authentication & Login
+## 5. Calendar Authentication & Login
 
 ```bash
 calres login
@@ -119,7 +140,7 @@ Interactively prompts for the calendar provider to sync with (e.g. Google Calend
 
 ---
 
-## 5. Remote Synchronization
+## 6. Remote Synchronization
 
 ```bash
 calres sync
@@ -128,7 +149,7 @@ Triggers a sync across all configured remote calendars (CalDAV / Google Calendar
 
 ---
 
-## 6. Interactive Mode
+## 7. Interactive Mode
 
 Running `calres` without command arguments launches the interactive TUI:
 ```bash

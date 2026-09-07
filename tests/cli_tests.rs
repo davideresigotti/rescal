@@ -301,3 +301,42 @@ fn test_parse_natural_event_various_time_formats() {
     assert_eq!(res.summary, "test 2");
     assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
 }
+
+#[test]
+fn test_help_flag_includes_commands_and_examples() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_calres"))
+        .arg("-h")
+        .output()
+        .expect("Failed to execute calres -h");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    // Assert commands are listed
+    assert!(stdout.contains("add"));
+    assert!(stdout.contains("list"));
+    assert!(stdout.contains("delete"));
+    assert!(stdout.contains("search"));
+    assert!(stdout.contains("sync"));
+    assert!(stdout.contains("login"));
+
+    // Assert examples section is included
+    assert!(stdout.contains("EXAMPLES:"));
+    assert!(stdout.contains("Interactive TUI Mode"));
+    assert!(stdout.contains("Fast Schedule Inspection"));
+    assert!(stdout.contains("Natural Language Event Creation"));
+    assert!(stdout.contains("SUPPORTED TIME FORMATS:"));
+    assert!(stdout.contains("TUI KEYBINDINGS SUMMARY:"));
+
+    // Test --help as well
+    let output_long = std::process::Command::new(env!("CARGO_BIN_EXE_calres"))
+        .arg("--help")
+        .output()
+        .expect("Failed to execute calres --help");
+
+    assert!(output_long.status.success());
+    let stdout_long = String::from_utf8_lossy(&output_long.stdout);
+    assert!(stdout_long.contains("EXAMPLES:"));
+    assert!(stdout_long.contains("SUPPORTED TIME FORMATS:"));
+}
+

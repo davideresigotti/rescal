@@ -8,8 +8,77 @@ use calres::tui::TuiApp;
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 
+const HELP_EXAMPLES: &str = "\
+EXAMPLES:
+  1. Interactive TUI Mode:
+    calres                                Launch full interactive TUI (Week view by default)
+    c                                     Short alias for calres
+
+  2. Fast Schedule Inspection (CLI):
+    calres -t, --today                    Print today's schedule and exit (<10ms)
+    calres -w, --week                     Print current week's schedule (Monday to Sunday)
+    calres -work                          Print today's schedule for \"work\" calendar
+    calres -work -w                       Print current week for \"work\" calendar
+
+  3. Quick Natural Language Event Creation:
+    calres \"Team Standup tomorrow at 10am\"
+    calres \"test 2\" today at 17
+    calres \"Sprint Planning Friday 1430 for 1h30m\"
+    calres \"Gym workout today 1730\"
+    calres \"Dinner with Alice on 2026-09-10 at 20:00\"
+    calres -work \"Architecture Review tomorrow at 14:00\"
+
+  4. Explicit Flag Event Creation (add):
+    calres add \"Quarterly Planning\" -d 2026-09-10 -t 14:00 --dur 2h
+    calres add \"Lunch with Sarah\" -t 12:30 --dur 1h -l \"Trattoria\"
+    calres add -work \"Client Demo\" -t 15:00 --dur 45m -m \"MVP Release Review\"
+
+  5. List Events:
+    calres list -d 2026-09-15             List events on a specific date
+    calres list --from 2026-09-01 --to 2026-09-30  List events across a date range
+
+  6. Search Events:
+    calres search standup                 Search titles, descriptions, and locations
+    calres search \"Team Standup\"
+
+  7. Delete Events:
+    calres delete <UID>                   Delete event by UID
+    calres delete <UID> -c work           Delete event from a specific calendar
+
+  8. Calendar Synchronization:
+    calres sync                           Trigger two-way sync with remote providers
+
+  9. Provider Authentication & Setup:
+    calres login                          Interactive login (Google Calendar / CalDAV)
+    calres login --client-id <ID>         Provide Google OAuth Client ID directly
+
+SUPPORTED TIME FORMATS:
+  Pure hours:        17, 9, at 17, at 9 (resolves to 17:00, 09:00)
+  Compact numbers:   1730, 930 (resolves to 17:30, 09:30)
+  12-hour AM/PM:     5pm, 10am, 5:30pm (resolves to 17:00, 10:00, 17:30)
+  24-hour with PM:   17pm, 17:30pm (gracefully preserved as 17:00, 17:30)
+  Standard 24-hour:  17:30, 09:30, 9:30
+
+TUI KEYBINDINGS SUMMARY:
+  Views:             1: Day (3-Col)  2: Week  3: Month  4: Year
+  Navigation:        h / l: Move day       j / k: Next / prev event
+                     w / b: Next / prev week or month
+                     t: Jump to today and focus nearest event by time
+  Event Resizing:    Ctrl+j / Ctrl+k: Increase / decrease duration by 15m
+  Event Shifting:    Shift+J / Shift+K: Slide event earlier / later by 15m
+                     Shift+H / Shift+L: Move event to previous / next day
+  Actions:           a: Add event modal    e: Edit selected event modal
+                     d: Delete event       /: Search events
+                     ?: Help modal         q: Quit";
+
 #[derive(Parser, Debug)]
-#[command(name = "calres", author, version, about = "Ultra-fast terminal calendar (CLI + TUI)")]
+#[command(
+    name = "calres",
+    author,
+    version,
+    about = "Ultra-fast terminal calendar (CLI + TUI)",
+    after_help = HELP_EXAMPLES
+)]
 struct Cli {
     /// Show today's schedule and exit immediately
     #[arg(short = 't', long = "today")]
@@ -31,6 +100,11 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Add an event with explicit flags
+    #[command(after_help = "\
+EXAMPLES:
+  calres add \"Architecture Review\" -d 2026-09-08 -t 14:00 --dur 1h
+  calres add \"Sprint Planning\" -t 10:00 --dur 45m -c work
+  calres add -work \"Client Presentation\" -t 15:00 --dur 1h")]
     Add {
         /// Event title
         title: String,
@@ -39,11 +113,11 @@ enum Commands {
         #[arg(short = 'd', long = "date")]
         date: Option<NaiveDate>,
 
-        /// Start time (HH:MM or 8pm)
+        /// Start time (e.g. 14:00, 2pm, 1730, 17)
         #[arg(short = 't', long = "time")]
         time: Option<String>,
 
-        /// Duration (e.g., 30m, 1h, 1h30m)
+        /// Duration (e.g. 30m, 1h, 1h30m, default: 1h)
         #[arg(long = "dur", alias = "duration")]
         duration: Option<String>,
 
@@ -61,6 +135,10 @@ enum Commands {
     },
 
     /// List events for a given date or range
+    #[command(after_help = "\
+EXAMPLES:
+  calres list -d 2026-09-15
+  calres list --from 2026-09-01 --to 2026-09-30")]
     List {
         /// Specific date (YYYY-MM-DD)
         #[arg(short = 'd', long = "date")]
@@ -76,6 +154,10 @@ enum Commands {
     },
 
     /// Delete an event by UID
+    #[command(after_help = "\
+EXAMPLES:
+  calres delete 3fa85f64-5717-4562-b3fc-2c963f66afa6
+  calres delete 3fa85f64 -c work")]
     Delete {
         /// UID of the event to delete
         uid: String,
@@ -86,15 +168,26 @@ enum Commands {
     },
 
     /// Search events by title, description, or location
+    #[command(after_help = "\
+EXAMPLES:
+  calres search standup
+  calres search \"Quarterly Review\"")]
     Search {
         /// Search query term
         query: String,
     },
 
-    /// Trigger remote calendar synchronization
+    /// Trigger remote calendar synchronization (Google Calendar / CalDAV)
+    #[command(after_help = "\
+EXAMPLES:
+  calres sync")]
     Sync,
 
     /// Log in to a calendar service (e.g. Google Calendar) to set up synchronization
+    #[command(after_help = "\
+EXAMPLES:
+  calres login
+  calres login --client-id 123456789.apps.googleusercontent.com")]
     Login {
         /// Optional Google OAuth Client ID
         #[arg(long = "client-id")]
