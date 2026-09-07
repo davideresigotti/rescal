@@ -63,6 +63,7 @@ calres -work -w        # this week's events for work calendar
 calres Team Standup tomorrow at 10am
 calres Sprint Planning next monday at 10
 calres Gym workout last sat at 17
+calres Hangout with Alex last sat 2030-0120
 calres test 2 today at 17
 calres -work Project sync next mon 1730
 

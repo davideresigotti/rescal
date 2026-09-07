@@ -24,6 +24,7 @@ EXAMPLES:
     calres Team Standup tomorrow at 10am
     calres Sprint Planning next monday at 10
     calres Gym workout last sat at 17
+    calres Hangout with Alex last sat 2030-0120
     calres test 2 today at 17
     calres Client call next mon 1430 for 1h
     calres Dinner with Alice last saturday 20:00
@@ -64,6 +65,7 @@ SUPPORTED TIME FORMATS:
   12-hour AM/PM:     5pm, 10am, 5:30pm (resolves to 17:00, 10:00, 17:30)
   24-hour with PM:   17pm, 17:30pm (gracefully preserved as 17:00, 17:30)
   Standard 24-hour:  17:30, 09:30, 9:30
+  Time ranges:       2030-0120, 20:30-01:20, 1400-1630, 8pm-2am (midnight crossing supported)
 
 TUI KEYBINDINGS SUMMARY:
   Views:             1: Day (3-Col)  2: Week  3: Month  4: Year

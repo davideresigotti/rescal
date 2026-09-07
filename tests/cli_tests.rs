@@ -418,4 +418,43 @@ fn test_unquoted_natural_event_parsing() {
     assert_eq!(res.start.time(), NaiveTime::from_hms_opt(17, 0, 0).unwrap());
 }
 
+#[test]
+fn test_time_range_and_midnight_crossing() {
+    // Base date is Monday, 2026-09-07
+    let base_date = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+
+    // User's exact prompt: "Hangout with Alex last sat 2030-0120"
+    let res = parse_natural_event("Hangout with Alex last sat 2030-0120", base_date).unwrap();
+    assert_eq!(res.summary, "Hangout with Alex");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 5).unwrap()); // Saturday
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(20, 30, 0).unwrap());
+    assert_eq!(res.end.date(), NaiveDate::from_ymd_opt(2026, 9, 6).unwrap());   // Sunday (crosses midnight)
+    assert_eq!(res.end.time(), NaiveTime::from_hms_opt(1, 20, 0).unwrap());
+
+    // Colon format: "Hangout with Alex last saturday 20:30-01:20"
+    let res = parse_natural_event("Hangout with Alex last saturday 20:30-01:20", base_date).unwrap();
+    assert_eq!(res.summary, "Hangout with Alex");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 5).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(20, 30, 0).unwrap());
+    assert_eq!(res.end.date(), NaiveDate::from_ymd_opt(2026, 9, 6).unwrap());
+    assert_eq!(res.end.time(), NaiveTime::from_hms_opt(1, 20, 0).unwrap());
+
+    // From ... to ... format: "Hangout with Alex last sat from 2030 to 0120"
+    let res = parse_natural_event("Hangout with Alex last sat from 2030 to 0120", base_date).unwrap();
+    assert_eq!(res.summary, "Hangout with Alex");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 5).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(20, 30, 0).unwrap());
+    assert_eq!(res.end.date(), NaiveDate::from_ymd_opt(2026, 9, 6).unwrap());
+    assert_eq!(res.end.time(), NaiveTime::from_hms_opt(1, 20, 0).unwrap());
+
+    // Same-day time range: "team workshop tomorrow 1400-1630"
+    let res = parse_natural_event("team workshop tomorrow 1400-1630", base_date).unwrap();
+    assert_eq!(res.summary, "team workshop");
+    assert_eq!(res.start.date(), NaiveDate::from_ymd_opt(2026, 9, 8).unwrap());
+    assert_eq!(res.start.time(), NaiveTime::from_hms_opt(14, 0, 0).unwrap());
+    assert_eq!(res.end.date(), NaiveDate::from_ymd_opt(2026, 9, 8).unwrap());
+    assert_eq!(res.end.time(), NaiveTime::from_hms_opt(16, 30, 0).unwrap());
+}
+
+
 

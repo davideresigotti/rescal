@@ -61,6 +61,7 @@ If the first positional argument is a string that does not match a subcommand, `
 calres Team Standup tomorrow at 10am
 calres Sprint Planning next monday at 10
 calres Gym workout last sat at 17
+calres Hangout with Alex last sat 2030-0120
 calres test 2 today at 17
 calres test 2 today 1730
 calres test 2 today at 5pm
@@ -81,12 +82,18 @@ calres "test 2" today at 17
 - **Preposition support**: Works naturally with or without `on` (e.g. `on next monday at 10`, `on last sat at 17`).
 - **Standard ISO dates**: `2026-09-15`, `on 2026-09-15`.
 
-#### Supported Time Formats:
+#### Supported Time Formats & Ranges:
 - **Pure hour numbers**: `at 17` (17:00), `at 9` (09:00), `today 17`, `next mon 10`
 - **4-digit and 3-digit military/compact**: `1730` (17:30), `930` (09:30), `at 1730`, `last sat 1530`
 - **12h notation**: `5pm` (17:00), `10am` (10:00), `5:30pm` (17:30)
 - **24h with am/pm suffix**: `17pm` (17:00), `17:30pm` (17:30)
 - **Standard 24h format**: `17:30`, `09:00`, `9:30`
+- **Time Ranges & Midnight Crossing**:
+  - Compact format: `2030-0120` (starts 20:30, ends 01:20 next day)
+  - Colon format: `20:30-01:20` or `14:00-15:30`
+  - Preposition format: `from 2030 to 0120`, `20:30 to 01:20`, `20:30 - 01:20`
+  - 12h ranges: `8pm-2am` (ends 02:00 next day), `10am-12pm`
+  - When the end time is less than or equal to start time, `calres` automatically rolls the end date past midnight into the following day.
 - **Quoted titles preserved**: `c "test 2" today at 17` cleanly extracts title `"test 2"` without splitting number suffixes into the time.
 
 ### Quick Calendar Selection (`-<calendar>`)

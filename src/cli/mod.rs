@@ -316,12 +316,18 @@ impl CliRunner {
             .any(|c| c.id == cal_id && c.calendar_type == crate::config::CalendarType::Google);
         let sync_msg = if is_google { " [✓ Synced to Google]" } else { "" };
 
+        let end_display = if event.end.date() != event.start.date() {
+            format!("{} (+1d)", event.end.format("%H:%M"))
+        } else {
+            event.end.format("%H:%M").to_string()
+        };
+
         println!(
             "Added event: \"{}\" on {} ({} - {}) [Calendar: {}]{}",
             event.summary,
             event.start.format("%Y-%m-%d"),
             event.start.format("%H:%M"),
-            event.end.format("%H:%M"),
+            end_display,
             cal_id,
             sync_msg
         );
@@ -332,20 +338,35 @@ impl CliRunner {
         let today = Local::now().date_naive();
         let event_date = args.date.unwrap_or(today);
 
-        let event_time = if let Some(t_str) = args.time {
-            parse_time(t_str)?
+        let (start, end) = if let Some(t_str) = args.time {
+            if let Some((t1, t2)) = parser::parse_time_range(t_str) {
+                let start_dt = chrono::NaiveDateTime::new(event_date, t1);
+                let mut end_dt = chrono::NaiveDateTime::new(event_date, t2);
+                if end_dt <= start_dt {
+                    end_dt += Duration::days(1);
+                }
+                (start_dt, end_dt)
+            } else {
+                let t = parse_time(t_str)?;
+                let dur = if let Some(dur_str) = args.duration {
+                    parse_duration(dur_str)?
+                } else {
+                    Duration::hours(1)
+                };
+                let start_dt = chrono::NaiveDateTime::new(event_date, t);
+                let end_dt = start_dt + dur;
+                (start_dt, end_dt)
+            }
         } else {
-            Local::now().time()
+            let dur = if let Some(dur_str) = args.duration {
+                parse_duration(dur_str)?
+            } else {
+                Duration::hours(1)
+            };
+            let start_dt = chrono::NaiveDateTime::new(event_date, Local::now().time());
+            let end_dt = start_dt + dur;
+            (start_dt, end_dt)
         };
-
-        let duration = if let Some(dur_str) = args.duration {
-            parse_duration(dur_str)?
-        } else {
-            Duration::hours(1)
-        };
-
-        let start = chrono::NaiveDateTime::new(event_date, event_time);
-        let end = start + duration;
         let uid = Uuid::new_v4().to_string();
 
         let cal_id = if let Some(input_cal) = args.calendar {
@@ -382,12 +403,18 @@ impl CliRunner {
             .any(|c| c.id == cal_id && c.calendar_type == crate::config::CalendarType::Google);
         let sync_msg = if is_google { " [✓ Synced to Google]" } else { "" };
 
+        let end_display = if event.end.date() != event.start.date() {
+            format!("{} (+1d)", event.end.format("%H:%M"))
+        } else {
+            event.end.format("%H:%M").to_string()
+        };
+
         println!(
             "Added event: \"{}\" on {} ({} - {}) [Calendar: {}]{}",
             event.summary,
             event.start.format("%Y-%m-%d"),
             event.start.format("%H:%M"),
-            event.end.format("%H:%M"),
+            end_display,
             cal_id,
             sync_msg
         );

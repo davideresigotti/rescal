@@ -159,6 +159,7 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
     let mut event_date = base_date;
     let mut event_time = NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default();
     let mut duration = Duration::hours(1);
+    let mut explicit_end_time: Option<NaiveTime> = None;
     let mut title_words: Vec<String> = Vec::new();
     let mut just_saw_date = false;
 
@@ -281,10 +282,53 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
             just_saw_date = true;
             i += 1;
             continue;
-        } else if token_lower == "at" && i + 1 < tokens.len() {
-            if let Ok(t) = parse_time_lenient(tokens[i + 1]) {
+        } else if token_lower == "from" && i + 3 < tokens.len() {
+            let to_lower = tokens[i + 2].to_lowercase();
+            if (to_lower == "to" || to_lower == "until" || to_lower == "-")
+                && let Ok(t1) = parse_time_lenient(tokens[i + 1])
+                && let Ok(t2) = parse_time_lenient(tokens[i + 3])
+            {
+                event_time = t1;
+                explicit_end_time = Some(t2);
+                i += 4;
+                just_saw_date = false;
+                continue;
+            }
+        }
+
+        if i + 2 < tokens.len() {
+            let mid_lower = tokens[i + 1].to_lowercase();
+            if (mid_lower == "to" || mid_lower == "until" || mid_lower == "-")
+                && let Ok(t1) = parse_time_lenient(&token_lower)
+                && let Ok(t2) = parse_time_lenient(tokens[i + 2])
+                && (is_clearly_time(&token_lower) || is_clearly_time(tokens[i + 2]) || just_saw_date)
+            {
+                event_time = t1;
+                explicit_end_time = Some(t2);
+                i += 3;
+                just_saw_date = false;
+                continue;
+            }
+        }
+
+        if token_lower == "at" && i + 1 < tokens.len() {
+            if let Some((t1, t2)) = parse_time_range(tokens[i + 1]) {
+                event_time = t1;
+                explicit_end_time = Some(t2);
+                i += 2;
+                just_saw_date = false;
+                continue;
+            } else if let Ok(t) = parse_time_lenient(tokens[i + 1]) {
                 event_time = t;
                 i += 2;
+                just_saw_date = false;
+                continue;
+            }
+        } else if let Some((t1, t2)) = parse_time_range(&token_lower) {
+            if is_clearly_time_range(&token_lower) || just_saw_date {
+                event_time = t1;
+                explicit_end_time = Some(t2);
+                i += 1;
                 just_saw_date = false;
                 continue;
             }
@@ -334,7 +378,15 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
     };
 
     let start = NaiveDateTime::new(event_date, event_time);
-    let end = start + duration;
+    let end = if let Some(end_t) = explicit_end_time {
+        let mut end_dt = NaiveDateTime::new(event_date, end_t);
+        if end_dt <= start {
+            end_dt += Duration::days(1);
+        }
+        end_dt
+    } else {
+        start + duration
+    };
 
     Ok(ParsedEventInput {
         summary,
@@ -356,3 +408,46 @@ fn parse_weekday(s: &str) -> Option<chrono::Weekday> {
         _ => None,
     }
 }
+
+/// Parses a time range string like "2030-0120", "20:30-01:20", "14:00-15:30", "8pm-2am".
+pub fn parse_time_range(s: &str) -> Option<(NaiveTime, NaiveTime)> {
+    let s = s.trim();
+    if s.chars().filter(|&c| c == '-').count() != 1 {
+        return None;
+    }
+    let (start_str, end_str) = s.split_once('-')?;
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+
+    if start_str.is_empty() || end_str.is_empty() {
+        return None;
+    }
+
+    let t1 = parse_time_lenient(start_str).ok()?;
+    let t2 = parse_time_lenient(end_str).ok()?;
+    Some((t1, t2))
+}
+
+fn is_clearly_time(s: &str) -> bool {
+    let s = s.trim().to_lowercase();
+    if s.contains(':') || s.ends_with("am") || s.ends_with("pm") {
+        return true;
+    }
+    if let Ok(num) = s.parse::<u32>()
+        && (s.len() == 3 || s.len() == 4)
+    {
+        let h = num / 100;
+        let m = num % 100;
+        return h <= 23 && m < 60;
+    }
+    false
+}
+
+fn is_clearly_time_range(s: &str) -> bool {
+    if let Some((start, end)) = s.split_once('-') {
+        is_clearly_time(start) || is_clearly_time(end)
+    } else {
+        false
+    }
+}
+
