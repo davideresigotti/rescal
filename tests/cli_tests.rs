@@ -557,6 +557,45 @@ fn test_reload_flag_and_reserved_word() {
     assert!(!is_reserved_flag("work"));
 }
 
+#[test]
+fn test_multiline_location_and_summary_single_row_formatting() {
+    use calres::cli::StdoutPrinter;
+    use calres::store::ics::Event;
+    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+
+    let start = NaiveDateTime::new(
+        NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(),
+        NaiveTime::from_hms_opt(17, 40, 0).unwrap(),
+    );
+    let end = NaiveDateTime::new(
+        NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(),
+        NaiveTime::from_hms_opt(19, 10, 0).unwrap(),
+    );
+
+    let mut ev = Event::new(
+        "test-uid-1".to_string(),
+        "default".to_string(),
+        "Calisthenics\nSession".to_string(),
+        start,
+        end,
+    );
+    ev.location = Some("123 Example Street\nSuite 4B, City, Country".to_string());
+
+    assert_eq!(ev.clean_summary(), "Calisthenics Session");
+    assert_eq!(
+        ev.clean_location(),
+        Some("123 Example Street, Suite 4B, City, Country".to_string())
+    );
+
+    let formatted = StdoutPrinter::format_day_event(&ev);
+    assert!(!formatted.contains('\n'));
+    assert!(!formatted.contains('\r'));
+    assert_eq!(
+        formatted,
+        "  17:40 - 19:10 │ Calisthenics Session [123 Example Street, Suite 4B, City, Country]"
+    );
+}
+
 
 
 

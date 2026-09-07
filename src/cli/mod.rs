@@ -6,7 +6,7 @@ use crate::store::{Event, Store};
 use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Utc};
 use parser::{parse_duration, parse_natural_event, parse_time};
-use stdout::StdoutPrinter;
+pub use stdout::StdoutPrinter;
 use uuid::Uuid;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -517,27 +517,15 @@ impl CliRunner {
         use std::io::{self, BufRead, Write};
 
         println!("========================================");
-        println!("       calres Calendar Login");
+        println!("     calres Google Calendar Login");
         println!("========================================");
         println!();
-        println!("Select calendar service to sync:");
-        println!("  1) Google Calendar");
-        println!("  2) CalDAV / Nextcloud (coming soon)");
-        println!();
-        print!("Enter choice [1]: ");
-        io::stdout().flush()?;
+        println!("Configuring Google Calendar synchronization...");
 
-        let mut input = String::new();
         let stdin = io::stdin();
-        stdin.lock().read_line(&mut input)?;
-        let choice = input.trim();
 
-        if choice.is_empty() || choice == "1" || choice.eq_ignore_ascii_case("google") {
-            println!();
-            println!("Configuring Google Calendar synchronization...");
-
-            // Check if there's already a configured non-placeholder Google client_id
-            let existing_client_id = cli_client_id
+        // Check if there's already a configured non-placeholder Google client_id
+        let existing_client_id = cli_client_id
                 .map(|s| s.to_string())
                 .or_else(|| {
                     store
@@ -697,13 +685,5 @@ impl CliRunner {
             }
             println!();
             Ok(())
-        } else if choice == "2" || choice.eq_ignore_ascii_case("caldav") {
-            println!();
-            println!("CalDAV support is coming soon! Please check back in a future release.");
-            Ok(())
-        } else {
-            println!("Invalid selection '{}'. Aborted.", choice);
-            Ok(())
-        }
     }
 }

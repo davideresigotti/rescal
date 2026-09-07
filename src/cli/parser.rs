@@ -48,23 +48,23 @@ pub fn parse_date(s: &str, base_date: NaiveDate) -> Result<NaiveDate> {
     if let Ok(d) = NaiveDate::parse_from_str(&s_clean, "%Y-%m-%d") {
         return Ok(d);
     }
-    if let Some(rest) = s_clean.strip_prefix("last ") {
-        if let Some(weekday) = parse_weekday(rest) {
-            let mut d = base_date - Duration::days(1);
-            while d.weekday() != weekday {
-                d -= Duration::days(1);
-            }
-            return Ok(d);
+    if let Some(rest) = s_clean.strip_prefix("last ")
+        && let Some(weekday) = parse_weekday(rest)
+    {
+        let mut d = base_date - Duration::days(1);
+        while d.weekday() != weekday {
+            d -= Duration::days(1);
         }
+        return Ok(d);
     }
-    if let Some(rest) = s_clean.strip_prefix("next ") {
-        if let Some(weekday) = parse_weekday(rest) {
-            let mut d = base_date + Duration::days(1);
-            while d.weekday() != weekday {
-                d += Duration::days(1);
-            }
-            return Ok(d);
+    if let Some(rest) = s_clean.strip_prefix("next ")
+        && let Some(weekday) = parse_weekday(rest)
+    {
+        let mut d = base_date + Duration::days(1);
+        while d.weekday() != weekday {
+            d += Duration::days(1);
         }
+        return Ok(d);
     }
     if let Some(weekday) = parse_weekday(&s_clean) {
         let mut d = base_date + Duration::days(1);

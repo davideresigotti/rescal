@@ -148,10 +148,11 @@ fn render_day_preview(f: &mut Frame, app: &App, area: Rect) {
     let events = app.store.index.events_for_date(sel);
     let mut cur_y = inner.y;
 
-    if let (Some(yanked), Some(paste_time)) = (&app.yanked_event, app.paste_cursor_time) {
-        if cur_y + 3 <= inner.y + inner.height {
-            let dur_mins = yanked.duration_minutes().max(15);
-            let end_time = paste_time + Duration::minutes(dur_mins);
+    if let (Some(yanked), Some(paste_time)) = (&app.yanked_event, app.paste_cursor_time)
+        && cur_y + 3 <= inner.y + inner.height
+    {
+        let dur_mins = yanked.duration_minutes().max(15);
+        let end_time = paste_time + Duration::minutes(dur_mins);
             let ghost_rect = Rect {
                 x: inner.x,
                 y: cur_y,
@@ -190,7 +191,6 @@ fn render_day_preview(f: &mut Frame, app: &App, area: Rect) {
             .block(ghost_block);
             f.render_widget(p, ghost_rect);
             cur_y += 3;
-        }
     }
 
     if events.is_empty() && !app.is_yank_mode() {
@@ -253,7 +253,7 @@ fn render_day_preview(f: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(Color::DarkGray),
             )),
             Line::from(Span::styled(
-                ev.summary.clone(),
+                ev.clean_summary(),
                 if is_selected_event {
                     Style::default()
                         .fg(Color::Yellow)

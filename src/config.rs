@@ -101,7 +101,6 @@ fn default_calendar_type() -> CalendarType {
 #[serde(rename_all = "lowercase")]
 pub enum CalendarType {
     Local,
-    Caldav,
     Google,
 }
 

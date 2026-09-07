@@ -17,27 +17,31 @@ impl StdoutPrinter {
             writeln!(handle, "  No events scheduled.")?;
         } else {
             for ev in events {
-                let time_str = if ev.all_day {
-                    "ALL DAY    ".to_string()
-                } else {
-                    format!(
-                        "{} - {}",
-                        ev.start.format("%H:%M"),
-                        ev.end.format("%H:%M")
-                    )
-                };
-
-                let loc_str = ev
-                    .location
-                    .as_ref()
-                    .map(|l| format!(" [{}]", l))
-                    .unwrap_or_default();
-
-                writeln!(handle, "  {} │ {}{}", time_str, ev.summary, loc_str)?;
+                writeln!(handle, "{}", Self::format_day_event(ev))?;
             }
         }
         writeln!(handle)?;
         Ok(())
+    }
+
+    pub fn format_day_event(ev: &Event) -> String {
+        let time_str = if ev.all_day {
+            "ALL DAY    ".to_string()
+        } else {
+            format!(
+                "{} - {}",
+                ev.start.format("%H:%M"),
+                ev.end.format("%H:%M")
+            )
+        };
+
+        let summary_clean = ev.clean_summary();
+        let loc_str = ev
+            .clean_location()
+            .map(|l| format!(" [{}]", l))
+            .unwrap_or_default();
+
+        format!("  {} │ {}{}", time_str, summary_clean, loc_str)
     }
 
     pub fn print_week(
@@ -75,13 +79,13 @@ impl StdoutPrinter {
                         format!("{}-{}", ev.start.format("%H:%M"), ev.end.format("%H:%M"))
                     };
 
+                    let summary_clean = ev.clean_summary();
                     let loc_str = ev
-                        .location
-                        .as_ref()
+                        .clean_location()
                         .map(|l| format!(" ({})", l))
                         .unwrap_or_default();
 
-                    writeln!(handle, "{} {} {}{}", prefix, time_str, ev.summary, loc_str)?;
+                    writeln!(handle, "{} {} {}{}", prefix, time_str, summary_clean, loc_str)?;
                 }
             }
         }
@@ -106,16 +110,16 @@ impl StdoutPrinter {
                 } else {
                     format!("{}-{}", ev.start.format("%H:%M"), ev.end.format("%H:%M"))
                 };
+                let summary_clean = ev.clean_summary();
                 let loc_str = ev
-                    .location
-                    .as_ref()
+                    .clean_location()
                     .map(|l| format!(" [{}]", l))
                     .unwrap_or_default();
 
                 writeln!(
                     handle,
                     "  {}  {:<11} │ {:<25} │ UID: {}{}",
-                    date_str, time_str, ev.summary, ev.uid, loc_str
+                    date_str, time_str, summary_clean, ev.uid, loc_str
                 )?;
             }
         }

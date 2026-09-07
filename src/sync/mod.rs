@@ -1,7 +1,5 @@
-pub mod caldav;
 pub mod google;
 
-pub use caldav::CalDavClient;
 pub use google::GoogleCalendarClient;
 
 use crate::config::{CalendarConfig, CalendarType, Config};
@@ -32,17 +30,6 @@ impl SyncEngine {
     pub fn sync_calendar(cal: &CalendarConfig) -> Result<usize> {
         match cal.calendar_type {
             CalendarType::Local => Ok(0),
-            CalendarType::Caldav => {
-                if let Some(url) = &cal.url {
-                    let client = CalDavClient::new(
-                        url.clone(),
-                        cal.user.clone(),
-                        cal.auth_service.clone(),
-                    );
-                    client.sync()?;
-                }
-                Ok(0)
-            }
             CalendarType::Google => {
                 let client =
                     GoogleCalendarClient::new(cal.id.clone(), cal.auth_service.clone());

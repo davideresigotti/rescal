@@ -11,26 +11,7 @@ The sync engine operates as an asynchronous background worker that reconciles lo
 
 ---
 
-## 2. CalDAV Provider
-
-Supports generic CalDAV servers, Nextcloud, Fastmail, and Radicale.
-
-### Configuration (`config.toml`)
-```toml
-[[calendars]]
-id = "personal"
-name = "Personal"
-type = "caldav"
-url = "https://nextcloud.example.com/remote.php/dav/calendars/user/personal/"
-user = "alice"
-auth_service = "calres_nextcloud" # secret stored via keyring or command
-color = "blue"
-read_only = false
-```
-
----
-
-## 3. Google Calendar Provider
+## 2. Google Calendar Provider
 
 Supports Google Calendar via OAuth2 Device Authorization flow.
 
@@ -49,7 +30,7 @@ read_only = false
 
 ---
 
-## 4. Secret Storage & Credentials
+## 3. Secret Storage & Credentials
 
 Credentials and OAuth refresh tokens are **never** stored in plain text in `config.toml`.
 Supported secret backends:

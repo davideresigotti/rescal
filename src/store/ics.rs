@@ -101,6 +101,44 @@ impl Event {
             start_date <= target_date && target_date <= end_date
         }
     }
+
+    /// Returns summary formatted as a single line with whitespace normalized.
+    pub fn clean_summary(&self) -> String {
+        Self::sanitize_single_line_spaces(&self.summary)
+    }
+
+    /// Returns location formatted as a single line, joining multiline address parts with commas.
+    pub fn clean_location(&self) -> Option<String> {
+        self.location.as_ref().and_then(|l| {
+            let s = Self::sanitize_location(l);
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        })
+    }
+
+    /// Normalizes any multiline string into a single line separated by single spaces.
+    pub fn sanitize_single_line_spaces(s: &str) -> String {
+        s.lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Normalizes a location (which may contain multiline address parts) into a clean comma-separated single line.
+    pub fn sanitize_location(s: &str) -> String {
+        let mut parts = Vec::new();
+        for line in s.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.trim_end_matches(',').trim());
+            }
+        }
+        parts.join(", ")
+    }
 }
 
 pub struct IcsParser;

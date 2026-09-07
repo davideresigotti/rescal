@@ -57,7 +57,7 @@ EXAMPLES:
     calres -r                             Quick sync/reload flag
 
   10. Provider Authentication & Setup:
-    calres login                          Interactive login (Google Calendar / CalDAV)
+    calres login                          Interactive login (Google Calendar)
     calres login --client-id <ID>         Provide Google OAuth Client ID directly
 
 SUPPORTED DATE FORMATS:
@@ -238,7 +238,7 @@ EXAMPLES:
         query: Vec<String>,
     },
 
-    /// Trigger remote calendar synchronization (Google Calendar / CalDAV)
+    /// Trigger remote calendar synchronization (Google Calendar)
     #[command(alias = "reload", after_help = "\
 EXAMPLES:
   calres sync
@@ -249,7 +249,7 @@ EXAMPLES:
         extra: Vec<String>,
     },
 
-    /// Log in to a calendar service (e.g. Google Calendar) to set up synchronization
+    /// Log in to Google Calendar to set up synchronization
     #[command(after_help = "\
 EXAMPLES:
   calres login

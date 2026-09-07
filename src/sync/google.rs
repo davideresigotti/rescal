@@ -784,10 +784,11 @@ pub fn process_pending_deletions(remote_cal_id: &str) -> Result<()> {
 
     for (cal_id, uid) in data.deletions {
         if cal_id == remote_cal_id {
-            if let Err(e) = delete_remote_event(&cal_id, &uid) {
-                if !e.to_string().contains("404") && !e.to_string().contains("notFound") {
-                    remaining.push((cal_id, uid));
-                }
+            if let Err(e) = delete_remote_event(&cal_id, &uid)
+                && !e.to_string().contains("404")
+                && !e.to_string().contains("notFound")
+            {
+                remaining.push((cal_id, uid));
             }
         } else {
             remaining.push((cal_id, uid));
@@ -938,17 +939,17 @@ impl GoogleCalendarClient {
                             if should_delete {
                                 let _ = crate::store::ics::IcsParser::delete_file(&local_ev.uid, &cal_dir);
                                 total_synced += 1;
-                            } else if !read_only {
-                                if let Ok((new_id, new_up)) = create_remote_event(remote_cal_id, &local_ev) {
-                                    if new_id != local_ev.uid {
-                                        let _ = crate::store::ics::IcsParser::delete_file(&local_ev.uid, &cal_dir);
-                                        let mut ev = local_ev.clone();
-                                        ev.uid = new_id;
-                                        ev.last_modified = Some(new_up);
-                                        let _ = crate::store::ics::IcsParser::write_to_file(&ev, &cal_dir);
-                                    }
-                                    total_synced += 1;
+                            } else if !read_only
+                                && let Ok((new_id, new_up)) = create_remote_event(remote_cal_id, &local_ev)
+                            {
+                                if new_id != local_ev.uid {
+                                    let _ = crate::store::ics::IcsParser::delete_file(&local_ev.uid, &cal_dir);
+                                    let mut ev = local_ev.clone();
+                                    ev.uid = new_id;
+                                    ev.last_modified = Some(new_up);
+                                    let _ = crate::store::ics::IcsParser::write_to_file(&ev, &cal_dir);
                                 }
+                                total_synced += 1;
                             }
                             continue;
                         }
@@ -1021,26 +1022,25 @@ impl GoogleCalendarClient {
                                 total_synced += 1;
                             }
                         }
-                    } else if !is_cancelled {
-                        if let Ok((start, all_day)) = parse_google_datetime(&item)
-                            && let Ok(end) = parse_google_end_datetime(&item, start, all_day)
-                        {
-                            let event = crate::store::ics::Event {
-                                uid,
-                                calendar_id: self.calendar_id.clone(),
-                                summary: item.summary.unwrap_or_else(|| "(No title)".to_string()),
-                                description: item.description,
-                                location: item.location,
-                                start,
-                                end,
-                                all_day,
-                                rrule: None,
-                                last_modified: remote_updated,
-                                created: remote_created,
-                            };
-                            crate::store::ics::IcsParser::write_to_file(&event, &cal_dir)?;
-                            total_synced += 1;
-                        }
+                    } else if !is_cancelled
+                        && let Ok((start, all_day)) = parse_google_datetime(&item)
+                        && let Ok(end) = parse_google_end_datetime(&item, start, all_day)
+                    {
+                        let event = crate::store::ics::Event {
+                            uid,
+                            calendar_id: self.calendar_id.clone(),
+                            summary: item.summary.unwrap_or_else(|| "(No title)".to_string()),
+                            description: item.description,
+                            location: item.location,
+                            start,
+                            end,
+                            all_day,
+                            rrule: None,
+                            last_modified: remote_updated,
+                            created: remote_created,
+                        };
+                        crate::store::ics::IcsParser::write_to_file(&event, &cal_dir)?;
+                        total_synced += 1;
                     }
                 }
             }

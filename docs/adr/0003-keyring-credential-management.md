@@ -4,7 +4,7 @@
 Accepted
 
 ## Context
-Remote calendar synchronization with CalDAV (e.g. Nextcloud, Fastmail) or Google Calendar requires storing sensitive authentication tokens, app passwords, or OAuth credentials. Storing credentials as plaintext inside `config.toml` is a severe security vulnerability.
+Remote calendar synchronization with remote providers (e.g. Google Calendar) requires storing sensitive authentication tokens, refresh tokens, or OAuth credentials. Storing credentials as plaintext inside `config.toml` is a severe security vulnerability.
 
 ## Decision
 Enforce zero plaintext secrets in `config.toml`:

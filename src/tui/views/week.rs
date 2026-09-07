@@ -201,18 +201,14 @@ fn render_day_column(
             };
 
             let mut lines = vec![Line::from(Span::styled(
-                ev.summary.clone(),
+                ev.clean_summary(),
                 summary_style,
             ))];
 
             if inner_rect.height >= 2 {
                 let dur_str = format!("({}m)", ev.duration_minutes());
-                let sub_text = if let Some(loc) = &ev.location {
-                    if !loc.is_empty() {
-                        format!("{} {}", loc, dur_str)
-                    } else {
-                        dur_str
-                    }
+                let sub_text = if let Some(loc) = ev.clean_location() {
+                    format!("{} {}", loc, dur_str)
                 } else {
                     dur_str
                 };

@@ -77,5 +77,5 @@ cargo build --release
    - Single source of truth is the local directory of standard RFC 5545 `.ics` files.
    - Local operations (reading, adding, shifting, resizing, deleting) must function with zero network dependency.
 8. **Decoupled & Non-Blocking Remote Sync**:
-   - Two-way background synchronization with remote providers (Google Calendar, CalDAV) must never block the TUI rendering loop or headless CLI reads.
+   - Two-way background synchronization with remote providers (Google Calendar) must never block the TUI rendering loop or headless CLI reads.
    - Background sync operations run on worker threads and communicate via `std::sync::mpsc`.

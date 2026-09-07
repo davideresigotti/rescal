@@ -27,7 +27,7 @@
    - Single source of truth: local standard RFC 5545 `.ics` files stored under `$XDG_DATA_HOME/calres/calendars/<calendar-id>/`.
    - 100% functional without an active network connection.
 4. **Remote Calendar Synchronization**:
-   - Two-way background synchronization with Google Calendar and CalDAV providers.
+   - Two-way background synchronization with Google Calendar.
    - Non-blocking execution decoupled from UI and CLI rendering paths.
 
 ```text
@@ -56,8 +56,7 @@
                  ▼                                             ▼
        [Local Storage (Disk)]                        [Remote Sync (src/sync/)]
        $XDG_DATA_HOME/calres/calendars/              - Google Calendar API
-       └── <calendar_id>/*.ics                       - CalDAV client (WebDAV)
-                                                     - Two-way conflict resolution
+       └── <calendar_id>/*.ics                       - Two-way conflict resolution
 ```
 
 ---
@@ -84,8 +83,7 @@ src/
 │   └── recurrence.rs   # RRULE recurring event expansion (daily, weekly, monthly, yearly)
 ├── sync/
 │   ├── mod.rs          # SyncEngine orchestrator: iterates calendars and delegates to providers
-│   ├── google.rs       # Google Calendar OAuth2 flow, curl-based API client, two-way sync
-│   └── caldav.rs       # CalDAV client stub for WebDAV/RFC 4791 calendar servers
+│   └── google.rs       # Google Calendar OAuth2 flow, curl-based API client, two-way sync
 └── tui/
     ├── mod.rs          # TUI lifecycle: terminal setup, alternate screen, event loop runner
     ├── app.rs          # App state: selected_date, active view, selection, modals, sync worker
@@ -205,7 +203,7 @@ calres reload / TUI trigger_sync()
    - Standard RFC 5545 `.ics` files stored in `$XDG_DATA_HOME/calres/calendars/<cal_id>/` are the primary persistent store.
    - The application functions with 100% feature completeness completely offline.
 3. **Non-Blocking UI & Sync Decoupling**:
-   - Network operations (Google Calendar API, CalDAV) never occur on the TUI rendering thread. Background sync uses Rust worker threads communicating via `std::sync::mpsc`.
+   - Network operations (Google Calendar API) never occur on the TUI rendering thread. Background sync uses Rust worker threads communicating via `std::sync::mpsc`.
 4. **Clean Terminal Restorations**:
    - Any panic or exit cleanly runs `disable_raw_mode()`, `LeaveAlternateScreen`, and `show_cursor()`.
 

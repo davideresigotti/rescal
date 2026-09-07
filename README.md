@@ -2,7 +2,7 @@
 
 A blazing-fast, keyboard-driven terminal calendar designed for power users who live in the shell, tmux, and Neovim.
 
-Built in **Rust**, `calres` combines an instantaneous command-line interface (<10ms) for quick agenda lookups and natural-language event creation with a full-screen interactive Terminal User Interface (TUI). It is offline-first and can automatically synchronize two-way with remote services like Google Calendar and CalDAV.
+Built in **Rust**, `calres` combines an instantaneous command-line interface (<10ms) for quick agenda lookups and natural-language event creation with a full-screen interactive Terminal User Interface (TUI). It is offline-first and can automatically synchronize two-way with Google Calendar.
 
 ---
 
@@ -13,7 +13,7 @@ Built in **Rust**, `calres` combines an instantaneous command-line interface (<1
 - **Interactive Full-Screen Calendar**: Four synchronized views—Week, Day, Month, and Year—powered by intuitive Vim keybindings.
 - **In-Place Event Manipulation**: Move events earlier/later or extend/shrink their duration directly in the visual timeline without opening a form.
 - **Vim-Style Yank & Paste**: Copy an event, navigate freely along the timeline across any day or hour with a live ghost preview, and paste it.
-- **Offline-First with Remote Sync**: Create, edit, and manage your events completely offline; sync changes bidirectionally with Google Calendar or CalDAV when online.
+- **Offline-First with Remote Sync**: Create, edit, and manage your events completely offline; sync changes bidirectionally with Google Calendar when online.
 
 ---
 
@@ -82,12 +82,12 @@ c delete <UID>
 
 ### 5. Two-Way Synchronization & Reload
 ```bash
-# Trigger two-way sync with Google Calendar / CalDAV (pull remote updates & push local edits)
+# Trigger two-way sync with Google Calendar (pull remote updates & push local edits)
 c reload
 c -r
 c sync
 
-# Interactive account login (e.g. Google Calendar)
+# Interactive Google Calendar login & setup
 c login
 ```
 
