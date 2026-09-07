@@ -1,95 +1,228 @@
-# Architecture & Design Specification
+# calres — System Architecture & Module Specification
 
-## Overview
+## 1. System Overview & Core Behaviour
 
-`calres` is designed as a dual-execution system:
-1. **Headless CLI Path**: Optimized for sub-10ms startup, immediate parsing, disk read of local `.ics` files, clean stdout table/list generation, and process termination without initializing terminal raw mode or crossterm alternate screen buffers.
-2. **Interactive TUI Path**: A keyboard-centric terminal UI built with `ratatui` and `crossterm`. Maintains a unified global date cursor across all four views (Day, Week, Month, Year), handles live in-place event time shifting and duration resizing, and renders responsive layouts.
+`calres` is an ultra-fast, offline-first, keyboard-driven terminal calendar (CLI + TUI) written in Rust, designed for Linux power users who work in tmux, Neovim, and the shell.
+
+### Core Capabilities:
+1. **Instantaneous CLI Execution**:
+   - Shell aliases: `c`, `cal`, `calres`.
+   - Fast read commands (`c -t`, `c --today`, `c -w`, `c --week`, `c -work`) dump schedule data to `stdout` and exit immediately with sub-10ms startup.
+   - Fast event creation via natural language expressions or concise flags (quotes optional):
+     ```bash
+     c Dinner with friends tomorrow at 8pm
+     c add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
+     ```
+2. **Interactive TUI Mode (`c`, `calres`)**:
+   - Four distinct views sharing a single canonical date cursor:
+     - **WEEK View (Default)**: Full-width 7-column layout (Mon–Sun) with a shared vertical hourly timeline, today highlighted, and rectangular event cards.
+     - **DAY View (3-Column Vertical)**: Displays 3 consecutive days side-by-side (Yesterday | Selected Day [Active] | Tomorrow) with full-height vertical timelines.
+     - **MONTH View**: Compact month grid with activity density indicators (dots/badges) and an interactive selected-day event preview panel.
+     - **YEAR View**: 3x4 mini-month matrix with yearly activity density and active date highlighting.
+   - **Vim Modal Ergonomics**: Navigation with `h`/`j`/`k`/`l`, `w`/`b`, `g`/`G`, `t` (today), `/` (search), `a` (add), `e` (edit), `d`/`c` (duplicate), `x` (delete), `r`/`s` (sync), and `q` (quit).
+   - **Yank & Paste Mode (`y` / `p`)**: Pressing `y` on an active event enters Yank Mode, allowing free hourly timeline movement with `j`/`k` across the entire view and `h`/`l` across days with an interactive ghost preview, and `p` to paste the duplicate event at the target day and hour.
+   - **Fast In-Place Duration Resizing**: Across all views where an event is selected, pressing `Ctrl+j` (extend downwards) or `Ctrl+k` (shrink upwards) increases or decreases event duration by 15 minutes (modifies `DTEND`, minimum duration 15m, immediately persists to local `.ics`).
+   - **Fast In-Place Event Shifting**: Pressing `Shift+J` (`J`) or `Shift+K` (`K`) moves the event earlier or later by 15 minutes; `Shift+H` (`H`) or `Shift+L` (`L`) shifts the event to the previous or next day, updating `DTSTART` and `DTEND` on disk and in the UI in real time.
+3. **Offline-First Local Storage**:
+   - Single source of truth: local standard RFC 5545 `.ics` files stored under `$XDG_DATA_HOME/calres/calendars/<calendar-id>/`.
+   - 100% functional without an active network connection.
+4. **Remote Calendar Synchronization**:
+   - Two-way background synchronization with Google Calendar and CalDAV providers.
+   - Non-blocking execution decoupled from UI and CLI rendering paths.
 
 ```text
-               ┌──────────────────────────────┐
-               │         CLI Dispatch         │
-               │        (src/main.rs)         │
-               └───────┬──────────────┬───────┘
-                       │              │
-      Flags (-t, -w,   │              │ No args or interactive
-      add, natural NL) │              │
-                       ▼              ▼
-             ┌────────────────┐  ┌─────────────────────────┐
-             │ Headless CLI   │  │ Terminal UI (Ratatui)   │
-             │ (src/cli/)     │  │ (src/tui/)              │
-             └────────┬───────┘  └────────────┬────────────┘
-                      │                       │
-                      └───────────┬───────────┘
-                                  ▼
-                     ┌─────────────────────────┐
-                     │ Local Storage & Query   │
-                     │ (src/store/)            │
-                     │  - RFC 5545 ICS Engine  │
-                     │  - In-Memory Index      │
-                     └────────────┬────────────┘
-                                  │ (async / background)
-                                  ▼
-                     ┌─────────────────────────┐
-                     │ Remote Sync Engines     │
-                     │ (src/sync/)             │
-                     │  - CalDAV / Nextcloud   │
-                     │  - Google Calendar      │
-                     └─────────────────────────┘
+                          ┌───────────────────────────┐
+                          │   CLI Entry (src/main.rs) │
+                          └─────────────┬─────────────┘
+                                        │
+                 ┌──────────────────────┴──────────────────────┐
+                 ▼                                             ▼
+       [Headless CLI Path]                           [Interactive TUI Path]
+       - Fast schedule (-t, -w)                      - Ratatui terminal UI
+       - Natural language add                        - 4 views (Day, Week, Month, Year)
+       - Subcommands (add, list, copy, etc.)         - In-place resizing & shifting
+       - Sync / Reload                               - Yank / Paste timeline mode
+                 │                                             │
+                 └──────────────────────┬──────────────────────┘
+                                        ▼
+                         ┌─────────────────────────────┐
+                         │   Store Engine (src/store/) │
+                         │   - In-memory EventIndex    │
+                         │   - RFC 5545 .ics parser    │
+                         │   - Recurrence & Query      │
+                         └──────────────┬──────────────┘
+                                        │
+                 ┌──────────────────────┴──────────────────────┐
+                 ▼                                             ▼
+       [Local Storage (Disk)]                        [Remote Sync (src/sync/)]
+       $XDG_DATA_HOME/calres/calendars/              - Google Calendar API
+       └── <calendar_id>/*.ics                       - CalDAV client (WebDAV)
+                                                     - Two-way conflict resolution
 ```
 
 ---
 
-## Component Boundaries
+## 2. Module Structure
 
-### 1. `src/cli/`
-- **Responsibility**: Instantaneous command-line execution.
-- **Components**:
-  - `parser.rs`: Natural language string parser for expressions like `"Dinner tomorrow at 8pm"`, `"Friday 14:00 45m"`, and flag validation.
-  - `stdout.rs`: Zero-alloc or low-alloc terminal formatting for standard output (ANSI colored or raw depending on TTY presence).
+The codebase is organized under `src/` as follows:
 
-### 2. `src/tui/`
-- **Responsibility**: Interactive modal terminal calendar.
-- **Components**:
-  - `app.rs`: Manages `AppState`, tracking active `ViewMode` (Week, Day, Month, Year), canonical `selected_date: NaiveDate`, active event selection (`selected_event_uid: Option<String>`), and modal dialogues (Add, Edit, Help, Search, Confirmation).
-  - `layout.rs`: Computes overlap clusters and fixed timeline scaling so the time axis utilizes all available window height without dead space.
-  - `events.rs`: Crossterm input listener handling Vim modal navigation (`j`/`k` moving between events on the selected day).
-  - `ui.rs`: Main ratatui layout containing header tab navigation, view area, and keybinding footer.
-  - `views/`:
-    - `week.rs`: Default 7-column layout (Mon-Sun) with shared fixed hourly timeline using full available window height.
-    - `day.rs`: 3-Column vertical timeline (Yesterday | Today/Selected [Focused] | Tomorrow) with full-height fixed timelines.
-    - `month.rs`: Clean month grid with subtle activity dots and selected-day side preview list.
-    - `year.rs`: 12 mini-month matrix with density indicators.
-
-### 3. `src/store/`
-- **Responsibility**: Offline-first `.ics` storage engine.
-- **Components**:
-  - `ics.rs`: High-performance RFC 5545 parser and serializer. Reads and writes `VEVENT` components directly to `.ics` files.
-  - `index.rs`: Date-indexed event storage structure enabling instant lookups by single day or date range.
-  - `query.rs`: Date-range filtering, calendar filtering, and full-text search across summary, description, and location.
-
-### 4. `src/sync/`
-- **Responsibility**: Two-way remote synchronization.
-- **Components**:
-  - `caldav.rs`: WebDAV/CalDAV synchronization client utilizing HTTP basic/token auth.
-  - `google.rs`: Google Calendar API adapter.
-- **Decoupling**: Sync operations execute in the background or via explicit CLI commands (`calres sync`) or TUI shortcut (`s`/`r`), ensuring that UI rendering and CLI queries never block on network operations.
-
-### 5. `src/config.rs`
-- **Responsibility**: Strict XDG Base Directory specification compliance and configuration loading.
-- **Locations**:
-  - Config: `$XDG_CONFIG_HOME/calres/config.toml` (or `~/.config/calres/config.toml`)
-  - Calendars: `$XDG_DATA_HOME/calres/calendars/` (or `~/.local/share/calres/calendars/`)
-  - Cache: `$XDG_CACHE_HOME/calres/` (or `~/.cache/calres/`)
-  - State/Logs: `$XDG_STATE_HOME/calres/` (or `~/.local/state/calres/`)
+```text
+src/
+├── lib.rs              # Library entry point exposing public modules
+├── main.rs             # Application entry point, CLI arg parsing & command dispatch
+├── config.rs           # XDG-compliant config file management (~/.config/calres/config.toml)
+├── error.rs            # Domain-specific error types (CalendarError) via thiserror
+├── cli/
+│   ├── mod.rs          # CLI command runner (CliRunner), calendar shortcut resolver (-work)
+│   ├── parser.rs       # Natural language & lenient date/time parser (regex & token scanning)
+│   └── stdout.rs       # Low-overhead terminal output formatter (plain text / ANSI tables)
+├── store/
+│   ├── mod.rs          # Store facade: coordinates index, file I/O, mutations, and sync hooks
+│   ├── ics.rs          # RFC 5545 iCalendar parser/serializer, Event model, in-place mutators
+│   ├── index.rs        # In-memory fast query index (HashMap<String, Event>, date lookups)
+│   ├── query.rs        # Builder for filtering events by date range, calendar, and text query
+│   └── recurrence.rs   # RRULE recurring event expansion (daily, weekly, monthly, yearly)
+├── sync/
+│   ├── mod.rs          # SyncEngine orchestrator: iterates calendars and delegates to providers
+│   ├── google.rs       # Google Calendar OAuth2 flow, curl-based API client, two-way sync
+│   └── caldav.rs       # CalDAV client stub for WebDAV/RFC 4791 calendar servers
+└── tui/
+    ├── mod.rs          # TUI lifecycle: terminal setup, alternate screen, event loop runner
+    ├── app.rs          # App state: selected_date, active view, selection, modals, sync worker
+    ├── events.rs       # Crossterm key event handling, Vim modal bindings, modal text inputs
+    ├── layout.rs       # Hourly timeline layout calculator, row sizing, dynamic time slots
+    ├── ui.rs           # Root UI renderer: tab bar, active view body, footer, modal overlays
+    └── views/
+        ├── mod.rs      # View module re-exports
+        ├── day.rs      # 3-Column vertical timeline (Yesterday | Active Day | Tomorrow)
+        ├── week.rs     # 7-Column timeline (Mon–Sun) with shared hourly axis
+        ├── month.rs    # Month calendar grid with activity dots & selected day preview
+        └── year.rs     # 12-month overview matrix with density indicators
+```
 
 ---
 
-## State Machine & Date Invariant
+## 3. Dependencies
 
-A central invariant of `calres` is **Unified Date Cursor Consistency**:
-- `AppState` owns `selected_date: NaiveDate`.
-- When switching between views (`1` Day, `2` Week, `3` Month, `4` Year), `selected_date` is never lost or reset.
-- Moving between days with `h`/`l` or `w`/`b` updates `selected_date` directly in `AppState`.
-- Duration resizing (`Ctrl+j` / `Ctrl+k`) modifies the event's `DTEND` by 15 minutes, enforces a 15-minute minimum duration, and persists immediately to the corresponding `.ics` file.
-- Event shifting (`Shift+J` / `Shift+K` or `Shift+H` / `Shift+L`) slides the event by 15 minutes or 1 day, modifying both `DTSTART` and `DTEND` and writing to disk.
+### Direct Rust Dependencies (`Cargo.toml`)
+- **`clap` (v4.6)**: CLI argument and subcommand parsing with derive macros.
+- **`chrono` (v0.4)**: Date, time, timezone calculations, and RFC 3339 serialization.
+- **`ratatui` (v0.30) & `crossterm` (v0.29)**: Terminal UI rendering, event polling, raw terminal mode.
+- **`serde` (v1.0) & `serde_json` (v1.0)**: JSON serialization for Google API payloads and token storage.
+- **`toml` (v1.1)**: TOML configuration parsing and serialization for `config.toml`.
+- **`uuid` (v1.26)**: RFC 4122 v4 unique identifier generation for local events.
+- **`anyhow` (v1.0)**: High-level error wrapping and context propagation.
+- **`thiserror` (v2.0)**: Strongly-typed internal library error enumerations.
+- **`dirs` (v7.0)**: Cross-platform user directory resolution (fallback for XDG).
+
+### External Runtime Dependencies
+- **`curl` CLI**: Utilized as a child process in `src/sync/google.rs` for HTTPS OAuth token exchanges, calendar listings, event creation, patches, and deletions.
+- **Filesystem (XDG Spec)**:
+  - Configuration: `$XDG_CONFIG_HOME/calres/config.toml` (default: `~/.config/calres/config.toml`)
+  - Calendars data: `$XDG_DATA_HOME/calres/calendars/<calendar_id>/*.ics`
+  - Tokens: `$XDG_DATA_HOME/calres/google_tokens.json`
+  - Offline state: `$XDG_STATE_HOME/calres/pending_deletions.json`
+
+---
+
+## 4. Key Data Flows
+
+### Flow 1: Fast Headless Read (`calres -t`, `calres -w`, `calres -work`)
+```text
+CLI invocation
+  └─► Config::load()
+  └─► check_calendar_shortcut() [e.g. intercepts -work]
+  └─► Store::load() -> reads local *.ics files into in-memory EventIndex
+  └─► CliRunner::show_today() / show_week()
+  └─► StdoutPrinter formats output to stdout
+  └─► Process exits (< 10ms)
+```
+
+### Flow 2: Quick Event Creation (`calres "Team meeting tomorrow at 10am"`)
+```text
+CLI invocation
+  └─► parser::parse_natural_event()
+        ├─ Resolves relative date ("tomorrow", "next mon", "last sat")
+        ├─ Resolves flexible time ("10am", "17", "1730", "2030-0120")
+        └─ Extracts clean summary
+  └─► Store::add_event()
+        ├─ Generates UUID v4 UID
+        ├─ If remote calendar (Google): calls create_remote_event() -> swaps to remote ID
+        ├─ Writes RFC 5545 .ics file with LAST-MODIFIED to disk
+        └─ Inserts into EventIndex
+  └─► Stdout confirmation message
+```
+
+### Flow 3: Interactive TUI Loop
+```text
+calres (no args)
+  └─► Store::load()
+  └─► App::new(store) -> sets selected_date = today, ViewMode = Week
+  └─► TuiApp::run()
+        ├─ crossterm::terminal::enable_raw_mode() + EnterAlternateScreen
+        └─ Event Loop (100ms tick rate):
+              ├─ terminal.draw(render_ui)
+              │    ├─ Tab bar (Header)
+              │    ├─ Active View (Day / Week / Month / Year)
+              │    ├─ Modals (Add, Edit, Duplicate, Yank Ghost, Help, Search)
+              │    └─ Footer (Keybinding hints, sync status spinner)
+              ├─ App::check_sync_status() (polls background sync channel)
+              └─ events::handle_event()
+```
+
+### Flow 4: In-Place TUI Mutations (Shift, Resize, Yank & Paste)
+- **Duration Resize (`Ctrl+j` / `Ctrl+k`)**:
+  `App::resize_selected_duration()` ➔ `Store::resize_event_duration()` ➔ modifies `event.end` by ±15m ➔ updates `LAST-MODIFIED` ➔ rewrites `.ics` file ➔ spawns async background thread to PATCH remote provider if applicable.
+- **Event Shifting (`Shift+J` / `Shift+K` / `Shift+H` / `Shift+L`)**:
+  `App::shift_selected_time()` / `shift_selected_days()` ➔ modifies both `DTSTART` and `DTEND` by ±15m or ±1 day ➔ updates `LAST-MODIFIED` ➔ writes `.ics` file ➔ background sync.
+- **Yank & Paste (`y` / `p`)**:
+  `y` enters `YankMode` with cloned event snapshot ➔ `j`/`k` moves candidate ghost slot hourly across timeline ➔ `h`/`l` across days ➔ `p` assigns new UUID, adjusts `start`/`end`, calls `Store::add_event()`, and exits `YankMode`.
+
+### Flow 5: Two-Way Remote Synchronization (`calres reload`, `r` / `s` key)
+```text
+calres reload / TUI trigger_sync()
+  └─► Background thread executes SyncEngine::sync_all()
+        ├─ Process pending offline deletions from pending_deletions.json
+        ├─ Fetch remote events from Google Calendar API (&showDeleted=true)
+        ├─ Intelligent Diffing:
+        │    ├─ If content is identical: align LAST-MODIFIED locally without network call
+        │    ├─ If remote is cancelled: delete local .ics file
+        │    ├─ If remote_updated > local_mod + 2s: pull and overwrite local .ics
+        │    └─ If local_mod > remote_updated + 2s: send PATCH to Google Calendar
+        └─ Push locally created events (UUID format) with create_remote_event()
+  └─► Sends completion signal to TUI via mpsc channel
+  └─► TUI reloads Store from disk and refreshes the display
+```
+
+---
+
+## 5. Core Invariants & State Rules
+
+1. **Unified Date Cursor**:
+   - `App.selected_date: NaiveDate` is the single canonical source of truth for the active date.
+   - Switching between Day (`1`), Week (`2`), Month (`3`), and Year (`4`) views **never** resets or recalculates the selected date.
+2. **Local Storage Authority**:
+   - Standard RFC 5545 `.ics` files stored in `$XDG_DATA_HOME/calres/calendars/<cal_id>/` are the primary persistent store.
+   - The application functions with 100% feature completeness completely offline.
+3. **Non-Blocking UI & Sync Decoupling**:
+   - Network operations (Google Calendar API, CalDAV) never occur on the TUI rendering thread. Background sync uses Rust worker threads communicating via `std::sync::mpsc`.
+4. **Clean Terminal Restorations**:
+   - Any panic or exit cleanly runs `disable_raw_mode()`, `LeaveAlternateScreen`, and `show_cursor()`.
+
+---
+
+## 6. Identified Areas for Future Refactoring
+
+For future modular improvements and agentic workflows:
+- **Networking Abstraction**: `sync/google.rs` currently relies on invoking the system `curl` binary via `std::process::Command`. Abstracting this into a native async HTTP client (`reqwest` or `ureq`) will improve portability, connection reuse, and unit testability.
+- **Decouple Store from Remote Sync**: Currently, `Store::add_event` and `Store::update_event` have direct branching for Google Calendar. Moving this into an event bus or hook interface would keep `Store` purely focused on local storage.
+- **Parser Architecture**: `cli/parser.rs` is a single large parser file (~800 lines). Breaking it into distinct submodules (dates, times, time-ranges, tokens) will make grammar extensions cleaner.
+
+---
+
+## 7. Related Specifications
+
+- For exhaustive ASCII mockups and screen layouts: [docs/UI_SPECIFICATION.md](docs/UI_SPECIFICATION.md)
+- For the complete modal keybinding reference: [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md)
+- For CLI command and flag reference: [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md)
+- For storage and synchronization details: [docs/STORAGE_SPEC.md](docs/STORAGE_SPEC.md) and [docs/SYNC_PROVIDERS.md](docs/SYNC_PROVIDERS.md)
