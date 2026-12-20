@@ -1,64 +1,65 @@
 use anyhow::Result;
-use calres::cli::{self, CliRunner};
-use calres::config::Config;
-use calres::store::Store;
-use calres::sync::SyncEngine;
-use calres::tui::app::App;
-use calres::tui::TuiApp;
+use rescal::cli::{self, CliRunner};
+use rescal::config::Config;
+use rescal::store::Store;
+use rescal::sync::SyncEngine;
+use rescal::tui::app::App;
+use rescal::tui::TuiApp;
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 
 const HELP_EXAMPLES: &str = "\
 EXAMPLES:
   1. Interactive TUI Mode:
-    calres                                Launch full interactive TUI (Week view by default)
-    c                                     Short alias for calres
+    rescal                                Launch full interactive TUI (Week view by default)
+    c                                     Short alias for rescal
 
   2. Fast Schedule Inspection (CLI):
-    calres -t, --today                    Print today's schedule and exit (<10ms)
-    calres -w, --week                     Print current week's schedule (Monday to Sunday)
-    calres -work                          Print today's schedule for \"work\" calendar
-    calres -work -w                       Print current week for \"work\" calendar
+    rescal -t, --today                    Print today's schedule and exit (<10ms)
+    rescal -w, --week                     Print current week's schedule (Monday to Sunday)
+    rescal -work                          Print today's schedule for \"work\" calendar
+    rescal -work -w                       Print current week for \"work\" calendar
 
   3. Quick Natural Language Event Creation (quotes optional):
-    calres Team Standup tomorrow at 10am
-    calres Sprint Planning next monday at 10
-    calres Gym workout last sat at 17
-    calres Hangout with Alex last sat 2030-0120
-    calres test 2 today at 17
-    calres Client call next mon 1430 for 1h
-    calres Dinner with Alice last saturday 20:00
-    calres -work Architecture Review tomorrow at 14:00
+    rescal Team Standup tomorrow at 10am
+    rescal Sprint Planning next monday at 10
+    rescal Gym workout last sat at 17
+    rescal Hangout with Alex last sat 2030-0120
+    rescal test 2 today at 17
+    rescal Client call next mon 1430 for 1h
+    rescal Dinner with Alice last saturday 20:00
+    rescal -work Architecture Review tomorrow at 14:00
 
   4. Explicit Flag Event Creation (add, quotes optional):
-    calres add Quarterly Planning -d 2026-09-10 -t 14:00 --dur 2h
-    calres add Lunch with Sarah -t 12:30 --dur 1h -l Trattoria
-    calres add -work Client Demo -t 15:00 --dur 45m -m MVP Release Review
+    rescal add Quarterly Planning -d 2026-09-10 -t 14:00 --dur 2h
+    rescal add Lunch with Sarah -t 12:30 --dur 1h -l Trattoria
+    rescal add -work Client Demo -t 15:00 --dur 45m -m MVP Release Review
 
   5. List Events:
-    calres list -d 2026-09-15             List events on a specific date
-    calres list --from 2026-09-01 --to 2026-09-30  List events across a date range
+    rescal list -d 2026-09-15             List events on a specific date
+    rescal list --from 2026-09-01 --to 2026-09-30  List events across a date range
 
   6. Search Events (quotes optional):
-    calres search standup                 Search titles, descriptions, and locations
-    calres search Team Standup
+    rescal search standup                 Search titles, descriptions, and locations
+    rescal search Team Standup
 
   7. Copy & Duplicate Events:
-    calres copy <UID>                     Duplicate event with new UID
-    calres copy <UID> -d tomorrow         Copy event to tomorrow at same time
-    calres copy <UID> -d next mon -t 10   Copy to next Monday at 10:00
+    rescal copy <UID>                     Duplicate event with new UID
+    rescal copy <UID> -d tomorrow         Copy event to tomorrow at same time
+    rescal copy <UID> -d next mon -t 10   Copy to next Monday at 10:00
 
   8. Delete Events:
-    calres delete <UID>                   Delete event by UID
-    calres delete <UID> -c work           Delete event from a specific calendar
+    rescal delete <UID>                   Delete event by UID
+    rescal delete <UID> -c work           Delete event from a specific calendar
 
   9. Calendar Synchronization & Reload:
-    calres reload / calres sync           Trigger two-way sync with remote providers (pull & push)
-    calres -r                             Quick sync/reload flag
+    rescal reload / rescal sync           Trigger two-way sync with remote providers (pull & push)
+    rescal -r                             Quick sync/reload flag
 
   10. Provider Authentication & Setup:
-    calres login                          Interactive login (Google Calendar)
-    calres login --client-id <ID>         Provide Google OAuth Client ID directly
+    rescal login                          Interactive login (Google Calendar)
+    rescal login --client-id <ID>         Provide Google OAuth Client ID directly
+    rescal login --caldav <URL> --username <USER>  Connect a CalDAV server (e.g. Radicale)
 
 SUPPORTED DATE FORMATS:
   Relative days:     today, tomorrow, yesterday
@@ -91,7 +92,7 @@ TUI KEYBINDINGS SUMMARY:
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "calres",
+    name = "rescal",
     author,
     version,
     about = "Ultra-fast terminal calendar (CLI + TUI)",
@@ -124,11 +125,11 @@ enum Commands {
     /// Add an event with explicit flags or natural language
     #[command(after_help = "\
 EXAMPLES:
-  calres add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
-  calres add Sprint Planning -t 10:00 --dur 45m -c work
-  calres add test 2 today at 17
-  calres add dinner with friends tomorrow at 8pm
-  calres add -work Client Presentation -t 15:00 --dur 1h")]
+  rescal add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
+  rescal add Sprint Planning -t 10:00 --dur 45m -c work
+  rescal add test 2 today at 17
+  rescal add dinner with friends tomorrow at 8pm
+  rescal add -work Client Presentation -t 15:00 --dur 1h")]
     Add {
         /// Event title or natural language expression (no quotes required)
         #[arg(required = true, num_args = 1..)]
@@ -162,8 +163,8 @@ EXAMPLES:
     /// List events for a given date or range
     #[command(after_help = "\
 EXAMPLES:
-  calres list -d 2026-09-15
-  calres list --from 2026-09-01 --to 2026-09-30")]
+  rescal list -d 2026-09-15
+  rescal list --from 2026-09-01 --to 2026-09-30")]
     List {
         /// Specific date (YYYY-MM-DD)
         #[arg(short = 'd', long = "date")]
@@ -185,9 +186,9 @@ EXAMPLES:
     /// Copy/duplicate an event by UID
     #[command(after_help = "\
 EXAMPLES:
-  calres copy 3fa85f64
-  calres copy 3fa85f64 -d 2026-09-10
-  calres copy 3fa85f64 -d tomorrow -t 14:00 -c work")]
+  rescal copy 3fa85f64
+  rescal copy 3fa85f64 -d 2026-09-10
+  rescal copy 3fa85f64 -d tomorrow -t 14:00 -c work")]
     Copy {
         /// UID (or prefix) of the event to copy
         uid: String,
@@ -212,8 +213,8 @@ EXAMPLES:
     /// Delete an event by UID
     #[command(after_help = "\
 EXAMPLES:
-  calres delete 3fa85f64-5717-4562-b3fc-2c963f66afa6
-  calres delete 3fa85f64 -c work")]
+  rescal delete 3fa85f64-5717-4562-b3fc-2c963f66afa6
+  rescal delete 3fa85f64 -c work")]
     Delete {
         /// UID of the event to delete
         uid: String,
@@ -230,51 +231,85 @@ EXAMPLES:
     /// Search events by title, description, or location
     #[command(after_help = "\
 EXAMPLES:
-  calres search standup
-  calres search Team Standup")]
+  rescal search standup
+  rescal search Team Standup")]
     Search {
         /// Search query term (no quotes required)
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
     },
 
-    /// Trigger remote calendar synchronization (Google Calendar)
+    /// Trigger remote calendar synchronization (Google Calendar, CalDAV/Radicale)
     #[command(alias = "reload", after_help = "\
 EXAMPLES:
-  calres sync
-  calres reload")]
+  rescal sync
+  rescal reload")]
     Sync {
         /// Optional trailing text for natural language fallback (e.g. `c sync database tomorrow at 10am`)
         #[arg(trailing_var_arg = true)]
         extra: Vec<String>,
     },
 
-    /// Log in to Google Calendar to set up synchronization
+    /// Log in to a calendar provider (Google Calendar or CalDAV/Radicale)
     #[command(after_help = "\
 EXAMPLES:
-  calres login
-  calres login --client-id 123456789.apps.googleusercontent.com")]
+  rescal login
+  rescal login --client-id 123456789.apps.googleusercontent.com
+  rescal login --caldav https://calendar.example.com --username user
+  rescal login --caldav https://radicale.example.com --username user --ca-cert /path/to/root.crt")]
     Login {
         /// Optional Google OAuth Client ID
         #[arg(long = "client-id")]
         client_id: Option<String>,
+
+        /// CalDAV server base URL (enables CalDAV/Radicale login)
+        #[arg(long = "caldav")]
+        caldav: Option<String>,
+
+        /// CalDAV username
+        #[arg(long = "username")]
+        username: Option<String>,
+
+        /// Read the CalDAV password from stdin (first line) instead of prompting
+        #[arg(long = "password-stdin")]
+        password_stdin: bool,
+
+        /// Optional CA certificate (PEM) for a self-signed CalDAV server
+        #[arg(long = "ca-cert")]
+        ca_cert: Option<String>,
     },
 }
 
 fn ensure_initial_sync(store: &mut Store) -> Result<()> {
     if let Ok(cal_dir) = Config::calendars_dir() {
-        let google_dir = cal_dir.join("google");
-        let has_tokens = cal_dir
-            .parent()
+        let data_dir = cal_dir.parent().map(|p| p.to_path_buf());
+        let has_google_tokens = data_dir
+            .as_ref()
             .map(|p| p.join("google_tokens.json").exists())
             .unwrap_or(false);
-        let is_google_empty = !google_dir.exists()
-            || std::fs::read_dir(&google_dir)
-                .map(|mut it| it.next().is_none())
-                .unwrap_or(true);
+        let has_caldav_creds = data_dir
+            .as_ref()
+            .map(|p| p.join("caldav_credentials.json").exists())
+            .unwrap_or(false);
 
-        if has_tokens && is_google_empty {
-            eprintln!("Performing initial Google Calendar synchronization...");
+        let needs_sync = store.config.calendars.iter().any(|cal| {
+            let dir = cal_dir.join(&cal.id);
+            let is_empty = !dir.exists()
+                || std::fs::read_dir(&dir)
+                    .map(|mut it| it.next().is_none())
+                    .unwrap_or(true);
+            if !is_empty {
+                return false;
+            }
+            match cal.calendar_type {
+                rescal::config::CalendarType::Local => false,
+                rescal::config::CalendarType::Google => has_google_tokens,
+                rescal::config::CalendarType::Caldav => has_caldav_creds,
+            }
+        });
+
+        if needs_sync {
+            eprintln!("Performing initial calendar synchronization...");
             let _ = SyncEngine::sync_all(&mut store.config);
             if let Ok(reloaded) = Store::load(Config::load()?) {
                 *store = reloaded;
@@ -289,17 +324,17 @@ fn main() -> Result<()> {
     let config = Config::load()?;
 
     // Check for quick calendar shortcut: e.g. `c -work gym workout` or `c add -work gym workout`
-    if let Some(action) = calres::cli::check_calendar_shortcut(&raw_args, &config) {
+    if let Some(action) = rescal::cli::check_calendar_shortcut(&raw_args, &config) {
         let mut store = Store::load(config)?;
         ensure_initial_sync(&mut store)?;
         match action {
-            calres::cli::CalendarAction::ShowToday(cal_id) => {
+            rescal::cli::CalendarAction::ShowToday(cal_id) => {
                 return CliRunner::show_today_for_calendar(&store, &cal_id);
             }
-            calres::cli::CalendarAction::ShowWeek(cal_id) => {
+            rescal::cli::CalendarAction::ShowWeek(cal_id) => {
                 return CliRunner::show_week_for_calendar(&store, &cal_id);
             }
-            calres::cli::CalendarAction::AddEvent { calendar_id, text } => {
+            rescal::cli::CalendarAction::AddEvent { calendar_id, text } => {
                 return CliRunner::add_from_natural_with_calendar(&mut store, Some(&calendar_id), &text);
             }
         }
@@ -333,7 +368,22 @@ fn main() -> Result<()> {
     // 3. Subcommand dispatch
     if let Some(cmd) = cli.command {
         match cmd {
-            Commands::Login { client_id } => {
+            Commands::Login {
+                client_id,
+                caldav,
+                username,
+                password_stdin,
+                ca_cert,
+            } => {
+                if let Some(server_url) = caldav.as_deref() {
+                    return CliRunner::login_caldav(
+                        &mut store,
+                        server_url,
+                        username.as_deref(),
+                        password_stdin,
+                        ca_cert.as_deref(),
+                    );
+                }
                 return CliRunner::login(&mut store, client_id.as_deref());
             }
             Commands::Add {

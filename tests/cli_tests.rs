@@ -1,4 +1,4 @@
-use calres::cli::parser::{parse_duration, parse_natural_event, parse_time};
+use rescal::cli::parser::{parse_duration, parse_natural_event, parse_time};
 use chrono::{Datelike, Duration, NaiveDate, NaiveTime};
 
 #[test]
@@ -54,8 +54,8 @@ fn test_parse_natural_event_weekday() {
 
 #[test]
 fn test_calendar_shortcut_add_event() {
-    use calres::cli::{check_calendar_shortcut, CalendarAction};
-    use calres::config::{CalendarConfig, CalendarType, Config};
+    use rescal::cli::{check_calendar_shortcut, CalendarAction};
+    use rescal::config::{CalendarConfig, CalendarType, Config};
 
     let config = Config {
         default_calendar: "default".to_string(),
@@ -145,8 +145,8 @@ fn test_calendar_shortcut_add_event() {
 
 #[test]
 fn test_calendar_shortcut_views() {
-    use calres::cli::{check_calendar_shortcut, CalendarAction};
-    use calres::config::{CalendarConfig, CalendarType, Config};
+    use rescal::cli::{check_calendar_shortcut, CalendarAction};
+    use rescal::config::{CalendarConfig, CalendarType, Config};
 
     let config = Config {
         default_calendar: "default".to_string(),
@@ -181,8 +181,8 @@ fn test_calendar_shortcut_views() {
 
 #[test]
 fn test_calendar_shortcut_reserved_flags_not_intercepted() {
-    use calres::cli::check_calendar_shortcut;
-    use calres::config::Config;
+    use rescal::cli::check_calendar_shortcut;
+    use rescal::config::Config;
 
     let config = Config::default();
 
@@ -209,7 +209,7 @@ fn test_calendar_shortcut_reserved_flags_not_intercepted() {
 
 #[test]
 fn test_parse_time_lenient() {
-    use calres::cli::parser::parse_time_lenient;
+    use rescal::cli::parser::parse_time_lenient;
 
     assert_eq!(
         parse_time_lenient("14").unwrap(),
@@ -355,10 +355,10 @@ fn test_parse_natural_event_relative_weekdays() {
 
 #[test]
 fn test_help_flag_includes_commands_and_examples() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_calres"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rescal"))
         .arg("-h")
         .output()
-        .expect("Failed to execute calres -h");
+        .expect("Failed to execute rescal -h");
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -380,10 +380,10 @@ fn test_help_flag_includes_commands_and_examples() {
     assert!(stdout.contains("TUI KEYBINDINGS SUMMARY:"));
 
     // Test --help as well
-    let output_long = std::process::Command::new(env!("CARGO_BIN_EXE_calres"))
+    let output_long = std::process::Command::new(env!("CARGO_BIN_EXE_rescal"))
         .arg("--help")
         .output()
-        .expect("Failed to execute calres --help");
+        .expect("Failed to execute rescal --help");
 
     assert!(output_long.status.success());
     let stdout_long = String::from_utf8_lossy(&output_long.stdout);
@@ -460,13 +460,13 @@ fn test_time_range_and_midnight_crossing() {
 
 #[test]
 fn test_cli_copy_by_uid() {
-    use calres::cli::CliRunner;
-    use calres::config::{CalendarConfig, CalendarType, Config};
-    use calres::store::ics::Event;
-    use calres::store::Store;
+    use rescal::cli::CliRunner;
+    use rescal::config::{CalendarConfig, CalendarType, Config};
+    use rescal::store::ics::Event;
+    use rescal::store::Store;
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
-    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let tmp_dir = std::env::temp_dir().join(format!("rescal_test_{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&tmp_dir);
 
     let config = Config {
@@ -503,7 +503,7 @@ fn test_cli_copy_by_uid() {
     };
 
     let mut store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -551,7 +551,7 @@ fn test_cli_copy_by_uid() {
 
 #[test]
 fn test_reload_flag_and_reserved_word() {
-    use calres::cli::is_reserved_flag;
+    use rescal::cli::is_reserved_flag;
     assert!(is_reserved_flag("r"));
     assert!(is_reserved_flag("reload"));
     assert!(!is_reserved_flag("work"));
@@ -559,8 +559,8 @@ fn test_reload_flag_and_reserved_word() {
 
 #[test]
 fn test_multiline_location_and_summary_single_row_formatting() {
-    use calres::cli::StdoutPrinter;
-    use calres::store::ics::Event;
+    use rescal::cli::StdoutPrinter;
+    use rescal::store::ics::Event;
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
     let start = NaiveDateTime::new(

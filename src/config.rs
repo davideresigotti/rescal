@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-/// Calres main configuration struct.
+/// Rescal main configuration struct.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_default_calendar")]
@@ -102,59 +102,60 @@ fn default_calendar_type() -> CalendarType {
 pub enum CalendarType {
     Local,
     Google,
+    Caldav,
 }
 
 impl Config {
     /// Strict XDG compliant configuration path:
-    /// `$XDG_CONFIG_HOME/calres/config.toml` (or `~/.config/calres/config.toml`)
+    /// `$XDG_CONFIG_HOME/rescal/config.toml` (or `~/.config/rescal/config.toml`)
     pub fn config_path() -> Result<PathBuf> {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
             && !xdg.trim().is_empty()
         {
-            return Ok(PathBuf::from(xdg).join("calres").join("config.toml"));
+            return Ok(PathBuf::from(xdg).join("rescal").join("config.toml"));
         }
         let home = dirs::home_dir().context("Could not determine user home directory")?;
-        Ok(home.join(".config").join("calres").join("config.toml"))
+        Ok(home.join(".config").join("rescal").join("config.toml"))
     }
 
     /// Strict XDG compliant data directory:
-    /// `$XDG_DATA_HOME/calres/calendars/` (or `~/.local/share/calres/calendars/`)
+    /// `$XDG_DATA_HOME/rescal/calendars/` (or `~/.local/share/rescal/calendars/`)
     pub fn calendars_dir() -> Result<PathBuf> {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
             && !xdg.trim().is_empty()
         {
-            return Ok(PathBuf::from(xdg).join("calres").join("calendars"));
+            return Ok(PathBuf::from(xdg).join("rescal").join("calendars"));
         }
         let home = dirs::home_dir().context("Could not determine user home directory")?;
         Ok(home
             .join(".local")
             .join("share")
-            .join("calres")
+            .join("rescal")
             .join("calendars"))
     }
 
     /// Strict XDG compliant cache directory:
-    /// `$XDG_CACHE_HOME/calres/` (or `~/.cache/calres/`)
+    /// `$XDG_CACHE_HOME/rescal/` (or `~/.cache/rescal/`)
     pub fn cache_dir() -> Result<PathBuf> {
         if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
             && !xdg.trim().is_empty()
         {
-            return Ok(PathBuf::from(xdg).join("calres"));
+            return Ok(PathBuf::from(xdg).join("rescal"));
         }
         let home = dirs::home_dir().context("Could not determine user home directory")?;
-        Ok(home.join(".cache").join("calres"))
+        Ok(home.join(".cache").join("rescal"))
     }
 
     /// Strict XDG compliant state directory:
-    /// `$XDG_STATE_HOME/calres/` (or `~/.local/state/calres/`)
+    /// `$XDG_STATE_HOME/rescal/` (or `~/.local/state/rescal/`)
     pub fn state_dir() -> Result<PathBuf> {
         if let Ok(xdg) = std::env::var("XDG_STATE_HOME")
             && !xdg.trim().is_empty()
         {
-            return Ok(PathBuf::from(xdg).join("calres"));
+            return Ok(PathBuf::from(xdg).join("rescal"));
         }
         let home = dirs::home_dir().context("Could not determine user home directory")?;
-        Ok(home.join(".local").join("state").join("calres"))
+        Ok(home.join(".local").join("state").join("rescal"))
     }
 
     /// Load config from disk, creating default config and data directories if they don't exist.
@@ -269,7 +270,7 @@ impl Config {
                     calendar_type: CalendarType::Google,
                     url: Some(gcal_id.clone()),
                     user: None,
-                    auth_service: Some("calres_google_oauth".to_string()),
+                    auth_service: Some("rescal_google_oauth".to_string()),
                     client_id: None,
                     read_only: is_read_only,
                 });

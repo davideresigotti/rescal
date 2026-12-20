@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Context, Result};
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use std::fs;
 use std::path::Path;
 
@@ -286,7 +286,7 @@ impl IcsParser {
         format!(
             "BEGIN:VCALENDAR\r\n\
              VERSION:2.0\r\n\
-             PRODID:-//calres//calres terminal calendar//EN\r\n\
+             PRODID:-//rescal//rescal terminal calendar//EN\r\n\
              BEGIN:VEVENT\r\n\
              UID:{}\r\n\
              DTSTAMP:{}\r\n\
@@ -302,12 +302,175 @@ impl IcsParser {
         )
     }
 
+    /// Serializes an event for CalDAV uploads, converting local wall-clock times to UTC `Z`
+    /// so remote servers store an unambiguous instant.
+    pub fn serialize_to_ics_utc(event: &Event) -> String {
+        let now_utc = Utc::now();
+        let dtstamp = event.last_modified.unwrap_or(now_utc).format("%Y%m%dT%H%M%SZ").to_string();
+        let last_mod_line = if let Some(lm) = event.last_modified {
+            format!("LAST-MODIFIED:{}\r\n", lm.format("%Y%m%dT%H%M%SZ"))
+        } else {
+            format!("LAST-MODIFIED:{}\r\n", dtstamp)
+        };
+        let created_line = if let Some(c) = event.created {
+            format!("CREATED:{}\r\n", c.format("%Y%m%dT%H%M%SZ"))
+        } else {
+            format!("CREATED:{}\r\n", dtstamp)
+        };
+
+        let dtstart = if event.all_day {
+            format!("DTSTART;VALUE=DATE:{}", event.start.format("%Y%m%d"))
+        } else {
+            format!("DTSTART:{}", local_naive_to_utc(event.start).format("%Y%m%dT%H%M%SZ"))
+        };
+
+        let dtend = if event.all_day {
+            format!("DTEND;VALUE=DATE:{}", event.end.format("%Y%m%d"))
+        } else {
+            format!("DTEND:{}", local_naive_to_utc(event.end).format("%Y%m%dT%H%M%SZ"))
+        };
+
+        let summary_escaped = escape_ics_text(&event.summary);
+        let desc_line = event
+            .description
+            .as_ref()
+            .filter(|d| !d.is_empty())
+            .map(|d| format!("DESCRIPTION:{}\r\n", escape_ics_text(d)))
+            .unwrap_or_default();
+        let loc_line = event
+            .location
+            .as_ref()
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("LOCATION:{}\r\n", escape_ics_text(l)))
+            .unwrap_or_default();
+        let rrule_line = event
+            .rrule
+            .as_ref()
+            .map(|r| format!("RRULE:{}\r\n", r))
+            .unwrap_or_default();
+
+        format!(
+            "BEGIN:VCALENDAR\r\n\
+             VERSION:2.0\r\n\
+             PRODID:-//rescal//rescal terminal calendar//EN\r\n\
+             BEGIN:VEVENT\r\n\
+             UID:{}\r\n\
+             DTSTAMP:{}\r\n\
+             {}{}\
+             {}\r\n\
+             {}\r\n\
+             SUMMARY:{}\r\n\
+             {}{}{}\
+             STATUS:CONFIRMED\r\n\
+             END:VEVENT\r\n\
+             END:VCALENDAR\r\n",
+            event.uid, dtstamp, created_line, last_mod_line, dtstart, dtend, summary_escaped, desc_line, loc_line, rrule_line
+        )
+    }
+
+    /// Merges local event fields into an existing remote VCALENDAR payload, preserving
+    /// unmanaged properties (ATTENDEE, VALARM, X-* and any other extension fields).
+    pub fn merge_remote_ics(remote_raw: &str, event: &Event) -> String {
+        let unfolded = unfold_lines(remote_raw);
+        let mut out: Vec<String> = Vec::new();
+        let mut in_vevent = false;
+        let mut found_vevent = false;
+        let now_utc = Utc::now();
+        let dtstamp = event.last_modified.unwrap_or(now_utc).format("%Y%m%dT%H%M%SZ").to_string();
+        let last_mod = event.last_modified.unwrap_or(now_utc).format("%Y%m%dT%H%M%SZ").to_string();
+
+        for line in unfolded.lines() {
+            let trimmed = line.trim();
+            if trimmed.eq_ignore_ascii_case("BEGIN:VEVENT") {
+                in_vevent = true;
+                found_vevent = true;
+                out.push("BEGIN:VEVENT".to_string());
+                continue;
+            }
+            if trimmed.eq_ignore_ascii_case("END:VEVENT") {
+                // Insert managed properties before END:VEVENT
+                out.push(format!("UID:{}", event.uid));
+                out.push(format!("DTSTAMP:{}", dtstamp));
+                out.push(format!("LAST-MODIFIED:{}", last_mod));
+                if event.all_day {
+                    out.push(format!("DTSTART;VALUE=DATE:{}", event.start.format("%Y%m%d")));
+                    out.push(format!("DTEND;VALUE=DATE:{}", event.end.format("%Y%m%d")));
+                } else {
+                    out.push(format!("DTSTART:{}", local_naive_to_utc(event.start).format("%Y%m%dT%H%M%SZ")));
+                    out.push(format!("DTEND:{}", local_naive_to_utc(event.end).format("%Y%m%dT%H%M%SZ")));
+                }
+                out.push(format!("SUMMARY:{}", escape_ics_text(&event.summary)));
+                if let Some(d) = event.description.as_ref().filter(|d| !d.is_empty()) {
+                    out.push(format!("DESCRIPTION:{}", escape_ics_text(d)));
+                }
+                if let Some(l) = event.location.as_ref().filter(|l| !l.is_empty()) {
+                    out.push(format!("LOCATION:{}", escape_ics_text(l)));
+                }
+                if let Some(r) = event.rrule.as_ref() {
+                    out.push(format!("RRULE:{}", r));
+                }
+                out.push("END:VEVENT".to_string());
+                in_vevent = false;
+                continue;
+            }
+            if in_vevent {
+                let prop = trimmed.split([':', ';']).next().unwrap_or("").to_ascii_uppercase();
+                let managed = matches!(
+                    prop.as_str(),
+                    "UID" | "DTSTAMP" | "LAST-MODIFIED" | "DTSTART" | "DTEND" | "DURATION"
+                        | "SUMMARY" | "DESCRIPTION" | "LOCATION" | "RRULE"
+                );
+                if managed {
+                    continue;
+                }
+            }
+            out.push(line.to_string());
+        }
+
+        if !found_vevent {
+            return Self::serialize_to_ics_utc(event);
+        }
+        let mut result = out.join("\r\n");
+        result.push_str("\r\n");
+        result
+    }
+
+    pub fn has_recurrence_id(content: &str) -> bool {
+        unfold_lines(content).lines().any(|line| {
+            line.trim()
+                .split([':', ';'])
+                .next()
+                .map(|p| p.eq_ignore_ascii_case("RECURRENCE-ID"))
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn file_name_for_uid(uid: &str) -> String {
+        let sanitized: String = uid
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = sanitized.trim_matches('.');
+        if trimmed.is_empty() {
+            "event".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
     pub fn write_to_file(event: &Event, calendar_dir: &Path) -> Result<()> {
         fs::create_dir_all(calendar_dir)
             .with_context(|| format!("Failed to create calendar dir {:?}", calendar_dir))?;
-        let filename = format!("{}.ics", event.uid);
+        let safe_uid = Self::file_name_for_uid(&event.uid);
+        let filename = format!("{}.ics", safe_uid);
         let file_path = calendar_dir.join(&filename);
-        let tmp_filename = format!(".tmp_{}.ics", event.uid);
+        let tmp_filename = format!(".tmp_{}.ics", safe_uid);
         let tmp_path = calendar_dir.join(&tmp_filename);
         let ics_data = Self::serialize_to_ics(event);
         fs::write(&tmp_path, ics_data)
@@ -318,13 +481,22 @@ impl IcsParser {
     }
 
     pub fn delete_file(uid: &str, calendar_dir: &Path) -> Result<()> {
-        let filename = format!("{}.ics", uid);
+        let safe_uid = Self::file_name_for_uid(uid);
+        let filename = format!("{}.ics", safe_uid);
         let file_path = calendar_dir.join(filename);
         if file_path.exists() {
             fs::remove_file(&file_path)
                 .with_context(|| format!("Failed to delete event ics file {:?}", file_path))?;
         }
         Ok(())
+    }
+}
+
+fn local_naive_to_utc(naive: NaiveDateTime) -> DateTime<Utc> {
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
+        chrono::LocalResult::None => naive.and_utc(),
     }
 }
 
@@ -360,13 +532,14 @@ fn parse_ics_datetime(val: &str, prop_header: &str) -> Result<(NaiveDateTime, bo
         return Ok((NaiveDateTime::new(date, time), true));
     }
 
-    // Check if ends with 'Z' (UTC)
+    // Check if ends with 'Z' (UTC): convert to the machine's local wall-clock time.
     if let Some(trimmed) = val.strip_suffix('Z') {
         if let Ok(dt) = NaiveDateTime::parse_from_str(trimmed, "%Y%m%dT%H%M%S") {
-            return Ok((dt, false));
+            let utc_dt: DateTime<Utc> = DateTime::from_naive_utc_and_offset(dt, Utc);
+            return Ok((utc_dt.with_timezone(&Local).naive_local(), false));
         }
         if let Ok(dt) = DateTime::parse_from_rfc3339(val) {
-            return Ok((dt.naive_utc(), false));
+            return Ok((dt.with_timezone(&Local).naive_local(), false));
         }
     }
 

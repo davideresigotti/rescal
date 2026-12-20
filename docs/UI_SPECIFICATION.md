@@ -1,6 +1,6 @@
 # UI Specification & ASCII Mockups
 
-`calres` provides four primary views and modal dialogs designed for terminal workflows.
+`rescal` provides four primary views and modal dialogs designed for terminal workflows.
 
 ---
 
@@ -9,7 +9,7 @@
 Displays Monday through Sunday across 7 columns with a shared vertical hourly timeline. Events are rendered as distinct rectangular boxes with the start/end time displayed smaller on top of the title.
 
 ```text
-┌ calres ── Week View ─────────────────────────────────────────────── [WEEK 36] [2026-09] ───┐
+┌ rescal ── Week View ─────────────────────────────────────────────── [WEEK 36] [2026-09] ───┐
 │ [1] Day (3-Col)   *[2] Week*   [3] Month   [4] Year                      < h   Today   l > │
 ├─────┬───────────┬───────────┬───────────┬───────────┬───────────┬───────────┬──────────────┤
 │TIME │ Mon 01    │ Tue 02    │ Wed 03    │ Thu 04    │ Fri 05    │ Sat 06    │ Sun 07 (TOD) │
@@ -53,7 +53,7 @@ Displays Monday through Sunday across 7 columns with a shared vertical hourly ti
 Displays 3 consecutive days side-by-side (`Yesterday | Selected Day [Active] | Tomorrow`). Each day features a vertical hourly timeline with 15-minute row precision (4 rows per hour) using the full available window height and rectangular event cards.
 
 ```text
-┌ calres ── Day View (3-Day Vertical) ───────────────────────── [06 Sep - 08 Sep 2026] ─ [1] ┐
+┌ rescal ── Day View (3-Day Vertical) ───────────────────────── [06 Sep - 08 Sep 2026] ─ [1] ┐
 │ [1] Day (3-Col)   *[2] Week*   [3] Month   [4] Year                      < h   Today   l > │
 ├───────────────────────────┬───────────────────────────┬────────────────────────────────────┤
 │ Sat, 06 Sep               │ Sun, 07 Sep [*TODAY*]     │ Mon, 08 Sep                        │
@@ -95,7 +95,7 @@ Displays 3 consecutive days side-by-side (`Yesterday | Selected Day [Active] | T
 Displays the full month in a clean, compact grid without cramming event titles into small calendar cells. Includes day activity dots (`•`, `••`, `•••`) and a dedicated preview panel on the right for the selected day's scheduled events.
 
 ```text
-┌ calres ── Month View ─────────────────────────────────────────────── [September 2026] ─────┐
+┌ rescal ── Month View ─────────────────────────────────────────────── [September 2026] ─────┐
 │ [1] Day (3-Col)   [2] Week   *[3] Month*   [4] Year                      < h   Today   l > │
 ├───────────────────────────────────────────────────────────────────┬────────────────────────┤
 │  Mon       Tue       Wed       Thu       Fri       Sat       Sun      │ Selected Day:          │
@@ -123,7 +123,7 @@ Displays the full month in a clean, compact grid without cramming event titles i
 Displays all 12 mini-months in a 3x4 grid with day numbers, density badges, and an indicator for the active selected day.
 
 ```text
-┌ calres ── Year View ──────────────────────────────────────────────────────────── [2026] ───┐
+┌ rescal ── Year View ──────────────────────────────────────────────────────────── [2026] ───┐
 │ [1] Day (3-Col)   [2] Week   [3] Month   *[4] Year*                      < h   Today   l > │
 ├──────────────────────────┬──────────────────────────┬──────────────────────────────────────┤
 │ January                  │ February                 │ March                                │

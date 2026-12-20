@@ -1,8 +1,8 @@
-# calres 📅⚡
+# rescal 📅⚡
 
 A blazing-fast, keyboard-driven terminal calendar designed for power users who live in the shell, tmux, and Neovim.
 
-Built in **Rust**, `calres` combines an instantaneous command-line interface (<10ms) for quick agenda lookups and natural-language event creation with a full-screen interactive Terminal User Interface (TUI). It is offline-first and can automatically synchronize two-way with Google Calendar.
+Built in **Rust**, `rescal` combines an instantaneous command-line interface (<10ms) for quick agenda lookups and natural-language event creation with a full-screen interactive Terminal User Interface (TUI). It is offline-first and can automatically synchronize two-way with Google Calendar and CalDAV servers such as Radicale.
 
 ---
 
@@ -13,13 +13,13 @@ Built in **Rust**, `calres` combines an instantaneous command-line interface (<1
 - **Interactive Full-Screen Calendar**: Four synchronized views—Week, Day, Month, and Year—powered by intuitive Vim keybindings.
 - **In-Place Event Manipulation**: Move events earlier/later or extend/shrink their duration directly in the visual timeline without opening a form.
 - **Vim-Style Yank & Paste**: Copy an event, navigate freely along the timeline across any day or hour with a live ghost preview, and paste it.
-- **Offline-First with Remote Sync**: Create, edit, and manage your events completely offline; sync changes bidirectionally with Google Calendar when online.
+- **Offline-First with Remote Sync**: Create, edit, and manage your events completely offline; sync changes bidirectionally with Google Calendar or CalDAV (Radicale) when online.
 
 ---
 
 ## Important CLI Commands
 
-The CLI supports both the full name `calres` and the short alias `c`.
+The CLI supports both the full name `rescal` and the short alias `c`.
 
 ### 1. Checking Your Schedule
 ```bash
@@ -82,13 +82,16 @@ c delete <UID>
 
 ### 5. Two-Way Synchronization & Reload
 ```bash
-# Trigger two-way sync with Google Calendar (pull remote updates & push local edits)
+# Trigger two-way sync with remote calendars (Google Calendar / CalDAV)
 c reload
 c -r
 c sync
 
 # Interactive Google Calendar login & setup
 c login
+
+# Connect a CalDAV (Radicale) server (discovers VEVENT calendars)
+c login --caldav https://calendar.example.com --username user --ca-cert ~/.local/share/rescal/ca/radicale-root.crt
 ```
 
 ### 6. Interactive TUI Mode & Help
@@ -156,7 +159,7 @@ When running `c` in interactive mode, use standard Vim-inspired keys to navigate
 
 ## Language & Performance
 
-`calres` is written in **Rust** to provide:
+`rescal` is written in **Rust** to provide:
 - **Instant startup** (<10ms) without interpreter startup overhead or heavy background runtimes.
 - **Zero UI stutter**: smooth 60fps terminal rendering and immediate keyboard responsiveness.
 - **Single static binary**: no external language dependencies required.

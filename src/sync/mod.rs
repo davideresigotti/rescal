@@ -1,5 +1,7 @@
+pub mod caldav;
 pub mod google;
 
+pub use caldav::CaldavClient;
 pub use google::GoogleCalendarClient;
 
 use crate::config::{CalendarConfig, CalendarType, Config};
@@ -35,6 +37,12 @@ impl SyncEngine {
                     GoogleCalendarClient::new(cal.id.clone(), cal.auth_service.clone());
                 let remote_cal_id = cal.url.as_deref().unwrap_or("primary");
                 let count = client.sync(remote_cal_id, cal.read_only)?;
+                println!("  [✓] Calendar '{}' ({}): synchronized {} events.", cal.name, cal.id, count);
+                Ok(count)
+            }
+            CalendarType::Caldav => {
+                let client = CaldavClient::from_config(cal)?;
+                let count = client.sync(cal.read_only)?;
                 println!("  [✓] Calendar '{}' ({}): synchronized {} events.", cal.name, cal.id, count);
                 Ok(count)
             }

@@ -399,12 +399,17 @@ impl CliRunner {
 
         store.add_event(event.clone())?;
 
-        let is_google = store
+        let sync_msg = match store
             .config
             .calendars
             .iter()
-            .any(|c| c.id == cal_id && c.calendar_type == crate::config::CalendarType::Google);
-        let sync_msg = if is_google { " [✓ Synced to Google]" } else { "" };
+            .find(|c| c.id == cal_id)
+            .map(|c| &c.calendar_type)
+        {
+            Some(crate::config::CalendarType::Google) => " [✓ Synced to Google]",
+            Some(crate::config::CalendarType::Caldav) => " [✓ Synced to CalDAV]",
+            _ => "",
+        };
 
         let end_display = if event.end.date() != event.start.date() {
             format!("{} (+1d)", event.end.format("%H:%M"))
@@ -488,12 +493,17 @@ impl CliRunner {
 
         store.add_event(event.clone())?;
 
-        let is_google = store
+        let sync_msg = match store
             .config
             .calendars
             .iter()
-            .any(|c| c.id == cal_id && c.calendar_type == crate::config::CalendarType::Google);
-        let sync_msg = if is_google { " [✓ Synced to Google]" } else { "" };
+            .find(|c| c.id == cal_id)
+            .map(|c| &c.calendar_type)
+        {
+            Some(crate::config::CalendarType::Google) => " [✓ Synced to Google]",
+            Some(crate::config::CalendarType::Caldav) => " [✓ Synced to CalDAV]",
+            _ => "",
+        };
 
         let end_display = if event.end.date() != event.start.date() {
             format!("{} (+1d)", event.end.format("%H:%M"))
@@ -513,11 +523,174 @@ impl CliRunner {
         Ok(())
     }
 
+    pub fn login_caldav(
+        store: &mut Store,
+        server_url: &str,
+        username: Option<&str>,
+        password_stdin: bool,
+        ca_cert: Option<&str>,
+    ) -> Result<()> {
+        use std::io::{self, BufRead, Write};
+
+        println!("========================================");
+        println!("        rescal CalDAV Login");
+        println!("========================================");
+        println!();
+        println!("Connecting to CalDAV server: {}", server_url);
+
+        let stdin = io::stdin();
+        let user = match username.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(u) => u,
+            None => {
+                print!("CalDAV username: ");
+                io::stdout().flush()?;
+                let mut input = String::new();
+                stdin.lock().read_line(&mut input)?;
+                let trimmed = input.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!("CalDAV username is required");
+                }
+                trimmed.to_string()
+            }
+        };
+
+        let password = if password_stdin {
+            let mut input = String::new();
+            stdin.lock().read_line(&mut input)?;
+            input.trim_end_matches(['\r', '\n']).to_string()
+        } else {
+            print!("CalDAV password for '{}': ", user);
+            io::stdout().flush()?;
+            let mut input = String::new();
+            stdin.lock().read_line(&mut input)?;
+            input.trim_end_matches(['\r', '\n']).to_string()
+        };
+        if password.is_empty() {
+            anyhow::bail!("CalDAV password cannot be empty");
+        }
+
+        let collections = crate::sync::caldav::fetch_caldav_collections(
+            server_url,
+            &user,
+            &password,
+            ca_cert,
+        )?;
+        if collections.is_empty() {
+            println!("[!] No VEVENT calendar collections found under {}/{}/", server_url.trim_end_matches('/'), user);
+            println!("    Check the URL, username and password (and that the server is reachable).");
+            return Ok(());
+        }
+
+        let auth_service = "rescal_caldav";
+        let credential_path =
+            crate::sync::caldav::save_caldav_credential(auth_service, &password, ca_cert)?;
+
+        if store.config.default_calendar == "default" {
+            store.config.calendars.retain(|c| {
+                !(c.id == "default"
+                    && c.calendar_type == crate::config::CalendarType::Local
+                    && c.url.is_none())
+            });
+        }
+
+        let palette = ["blue", "green", "yellow", "magenta", "cyan", "red", "white"];
+        for (i, col) in collections.iter().enumerate() {
+            let slug = if col.slug.trim().is_empty() {
+                "calendar".to_string()
+            } else {
+                col.slug.to_lowercase()
+            };
+            let name = col
+                .display_name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let mut chars = slug.chars();
+                    match chars.next() {
+                        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                        None => "Calendar".to_string(),
+                    }
+                });
+            let url = crate::sync::caldav::absolute_collection_url(server_url, &col.href);
+            let color = palette[i % palette.len()].to_string();
+
+            if let Some(existing) = store.config.calendars.iter_mut().find(|c| {
+                c.calendar_type == crate::config::CalendarType::Caldav
+                    && (c.url.as_deref() == Some(url.as_str()) || c.id == slug)
+            }) {
+                existing.name = name;
+                existing.url = Some(url);
+                existing.user = Some(user.clone());
+                existing.auth_service = Some(auth_service.to_string());
+                if existing.color.is_empty() {
+                    existing.color = color;
+                }
+            } else {
+                store.config.calendars.push(CalendarConfig {
+                    id: slug,
+                    name,
+                    color,
+                    calendar_type: crate::config::CalendarType::Caldav,
+                    url: Some(url),
+                    user: Some(user.clone()),
+                    auth_service: Some(auth_service.to_string()),
+                    client_id: None,
+                    read_only: false,
+                });
+            }
+        }
+
+        let has_default = store
+            .config
+            .calendars
+            .iter()
+            .any(|c| c.id == store.config.default_calendar);
+        if !has_default || store.config.default_calendar == "default" {
+            let preferred = store
+                .config
+                .calendars
+                .iter()
+                .find(|c| c.id == "personal")
+                .or_else(|| {
+                    store
+                        .config
+                        .calendars
+                        .iter()
+                        .find(|c| c.calendar_type == crate::config::CalendarType::Caldav)
+                })
+                .map(|c| c.id.clone());
+            if let Some(id) = preferred {
+                store.config.default_calendar = id;
+            }
+        }
+
+        store.config.save()?;
+        store.config.ensure_dirs()?;
+
+        println!();
+        println!(" [✓] Connected to CalDAV server as '{}'", user);
+        println!(" CalDAV credentials saved securely to: {}", credential_path.display());
+        println!(" Registered {} calendar collection(s).", collections.len());
+        println!();
+        println!("Synchronizing events from CalDAV...");
+        match crate::sync::SyncEngine::sync_all(&mut store.config) {
+            Ok(count) => {
+                println!("[✓] Successfully synchronized {} events across your calendars!", count);
+            }
+            Err(e) => {
+                println!("[!] Note: Could not immediately synchronize events: {}", e);
+                println!("    You can synchronize anytime by running: rescal sync");
+            }
+        }
+        println!();
+        Ok(())
+    }
+
     pub fn login(store: &mut Store, cli_client_id: Option<&str>) -> Result<()> {
         use std::io::{self, BufRead, Write};
 
         println!("========================================");
-        println!("     calres Google Calendar Login");
+        println!("     rescal Google Calendar Login");
         println!("========================================");
         println!();
         println!("Configuring Google Calendar synchronization...");
@@ -537,7 +710,7 @@ impl CliRunner {
                         .filter(|cid| cid != crate::sync::google::DEFAULT_CLIENT_ID && !cid.trim().is_empty())
                 })
                 .or_else(|| std::env::var("GOOGLE_CLIENT_ID").ok())
-                .or_else(|| std::env::var("CALRES_GOOGLE_CLIENT_ID").ok());
+                .or_else(|| std::env::var("RESCAL_GOOGLE_CLIENT_ID").ok());
 
             let client_id = if let Some(cid) = existing_client_id {
                 println!("Using configured Google Client ID: {}", cid);
@@ -573,7 +746,7 @@ impl CliRunner {
                 .ok()
                 .and_then(|t| t.client_secret)
                 .or_else(|| std::env::var("GOOGLE_CLIENT_SECRET").ok())
-                .or_else(|| std::env::var("CALRES_GOOGLE_CLIENT_SECRET").ok());
+                .or_else(|| std::env::var("RESCAL_GOOGLE_CLIENT_SECRET").ok());
 
             let client_secret = if let Some(sec) = saved_secret {
                 println!("Using previously saved Google Client Secret.");
@@ -611,7 +784,7 @@ impl CliRunner {
                     calendar_type: crate::config::CalendarType::Google,
                     url: None,
                     user: None,
-                    auth_service: Some("calres_google_oauth".to_string()),
+                    auth_service: Some("rescal_google_oauth".to_string()),
                     client_id: Some(client_id.clone()),
                     read_only: false,
                 });
@@ -680,7 +853,7 @@ impl CliRunner {
                 }
                 Err(e) => {
                     println!("[!] Note: Could not immediately synchronize events: {}", e);
-                    println!("    You can synchronize anytime by running: calres sync");
+                    println!("    You can synchronize anytime by running: rescal sync");
                 }
             }
             println!();

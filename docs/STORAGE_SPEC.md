@@ -1,6 +1,6 @@
 # Local Storage Specification
 
-`calres` uses an offline-first storage layout based on standard RFC 5545 `.ics` (iCalendar) files.
+`rescal` uses an offline-first storage layout based on standard RFC 5545 `.ics` (iCalendar) files.
 
 ---
 
@@ -9,7 +9,7 @@
 Following the XDG Base Directory Specification:
 
 ```text
-$XDG_DATA_HOME/calres/calendars/
+$XDG_DATA_HOME/rescal/calendars/
 ├── default/
 │   ├── 550e8400-e29b-41d4-a716-446655440000.ics
 │   ├── e3b0c442-98fc-1c14-9afb-f4c59d185180.ics

@@ -1,18 +1,18 @@
-use calres::store::ics::{Event, IcsParser};
+use rescal::store::ics::{Event, IcsParser};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 #[test]
 fn test_ics_parse_and_serialize_roundtrip() {
     let ics_raw = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
-PRODID:-//calres//calres terminal calendar//EN\r\n\
+PRODID:-//rescal//rescal terminal calendar//EN\r\n\
 BEGIN:VEVENT\r\n\
 UID:test-uid-1234\r\n\
 DTSTAMP:20260906T120000Z\r\n\
 DTSTART:20260908T140000\r\n\
 DTEND:20260908T153000\r\n\
 SUMMARY:Architecture Review\r\n\
-DESCRIPTION:Discussion of calres design\r\n\
+DESCRIPTION:Discussion of rescal design\r\n\
 LOCATION:Room 101\r\n\
 STATUS:CONFIRMED\r\n\
 END:VEVENT\r\n\
@@ -24,7 +24,7 @@ END:VCALENDAR\r\n";
     assert_eq!(event.summary, "Architecture Review");
     assert_eq!(
         event.description.as_deref(),
-        Some("Discussion of calres design")
+        Some("Discussion of rescal design")
     );
     assert_eq!(event.location.as_deref(), Some("Room 101"));
 
@@ -115,7 +115,7 @@ fn test_event_shifting() {
 fn test_recurrence_rule_expansion() {
     let ics_recurring = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
-PRODID:-//calres//calres terminal calendar//EN\r\n\
+PRODID:-//rescal//rescal terminal calendar//EN\r\n\
 BEGIN:VEVENT\r\n\
 UID:rec-meeting-weekly\r\n\
 DTSTART:20260901T100000\r\n\

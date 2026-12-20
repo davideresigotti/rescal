@@ -128,7 +128,7 @@ impl App {
         }
 
         self.is_syncing = true;
-        self.set_status("Syncing calendars with Google...");
+        self.set_status("Syncing calendars...");
         let (tx, rx) = std::sync::mpsc::channel();
         self.sync_rx = Some(rx);
 

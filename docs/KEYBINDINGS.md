@@ -1,6 +1,6 @@
 # Keybindings Cheatsheet
 
-`calres` adopts Vim ergonomics for modal navigation, in-place timeline manipulations, and event management.
+`rescal` adopts Vim ergonomics for modal navigation, in-place timeline manipulations, and event management.
 
 ---
 

@@ -1,26 +1,26 @@
 # CLI Reference Manual
 
-`calres` provides both fast headless commands for terminal scripts and prompt workflows, and an interactive TUI.
+`rescal` provides both fast headless commands for terminal scripts and prompt workflows, and an interactive TUI.
 
 ---
 
 ## 1. Built-in Help & Examples (`-h`, `--help`)
 
-`calres` provides exhaustive, context-aware help directly in the terminal via `-h` or `--help`. The help output lists all available commands, options, supported time formats, and TUI keybindings alongside practical examples:
+`rescal` provides exhaustive, context-aware help directly in the terminal via `-h` or `--help`. The help output lists all available commands, options, supported time formats, and TUI keybindings alongside practical examples:
 
 ```bash
 # General CLI help with examples and time formats
-calres -h
-calres --help
+rescal -h
+rescal --help
 c -h
 
 # Subcommand-specific help with examples
-calres add --help
-calres list --help
-calres delete --help
-calres search --help
-calres sync --help
-calres login --help
+rescal add --help
+rescal list --help
+rescal delete --help
+rescal search --help
+rescal sync --help
+rescal login --help
 ```
 
 ---
@@ -31,22 +31,22 @@ Commands executed in headless mode do not enter raw terminal mode or write alter
 
 ### Print Today's Schedule
 ```bash
-calres -t
-calres --today
+rescal -t
+rescal --today
 ```
 Outputs the events scheduled for today in chronological order.
 
 ### Print This Week's Schedule
 ```bash
-calres -w
-calres --week
+rescal -w
+rescal --week
 ```
 Outputs Monday through Sunday's schedule grouped by date.
 
 ### Print Specific Date or Range
 ```bash
-calres list --from 2026-09-01 --to 2026-09-07
-calres list --date 2026-09-08
+rescal list --from 2026-09-01 --to 2026-09-07
+rescal list --date 2026-09-08
 ```
 
 ---
@@ -54,24 +54,24 @@ calres list --date 2026-09-08
 ## 3. Event Creation
 
 ### Natural Language Creation
-If the first positional argument is a string that does not match a subcommand, `calres` parses it using the natural language date/time parser. **Quotation marks (`"`) are completely optional**: you can type prompts freely with or without quotes:
+If the first positional argument is a string that does not match a subcommand, `rescal` parses it using the natural language date/time parser. **Quotation marks (`"`) are completely optional**: you can type prompts freely with or without quotes:
 
 ```bash
 # Unquoted (recommended for fast terminal usage):
-calres Team Standup tomorrow at 10am
-calres Sprint Planning next monday at 10
-calres Gym workout last sat at 17
-calres Hangout with Alex last sat 2030-0120
-calres test 2 today at 17
-calres test 2 today 1730
-calres test 2 today at 5pm
-calres Doctor appointment next mon 14:30 45m
-calres Dinner with friends last saturday at 20:00
-calres Lunch on next monday at 12:30
+rescal Team Standup tomorrow at 10am
+rescal Sprint Planning next monday at 10
+rescal Gym workout last sat at 17
+rescal Hangout with Alex last sat 2030-0120
+rescal test 2 today at 17
+rescal test 2 today 1730
+rescal test 2 today at 5pm
+rescal Doctor appointment next mon 14:30 45m
+rescal Dinner with friends last saturday at 20:00
+rescal Lunch on next monday at 12:30
 
 # Quoted also fully supported:
-calres "Team Standup tomorrow at 10am"
-calres "test 2" today at 17
+rescal "Team Standup tomorrow at 10am"
+rescal "test 2" today at 17
 ```
 
 #### Supported Date & Relative Weekday Formats:
@@ -93,7 +93,7 @@ calres "test 2" today at 17
   - Colon format: `20:30-01:20` or `14:00-15:30`
   - Preposition format: `from 2030 to 0120`, `20:30 to 01:20`, `20:30 - 01:20`
   - 12h ranges: `8pm-2am` (ends 02:00 next day), `10am-12pm`
-  - When the end time is less than or equal to start time, `calres` automatically rolls the end date past midnight into the following day.
+  - When the end time is less than or equal to start time, `rescal` automatically rolls the end date past midnight into the following day.
 - **Quoted titles preserved**: `c "test 2" today at 17` cleanly extracts title `"test 2"` without splitting number suffixes into the time.
 
 ### Quick Calendar Selection (`-<calendar>`)
@@ -115,11 +115,11 @@ c add -work gym workout
 c -work        # today's events for work
 c -work -w     # this week's events for work
 ```
-Events added to remote calendars (such as Google Calendar) are pushed to the remote API and automatically assigned remote UIDs.
+Events added to remote calendars (such as Google Calendar or CalDAV/Radicale) are pushed to the remote server automatically.
 
 ### Flag-Driven Creation (`add`)
 ```bash
-calres add [OPTIONS] <TITLE>
+rescal add [OPTIONS] <TITLE>
 ```
 
 #### Flags:
@@ -132,10 +132,10 @@ calres add [OPTIONS] <TITLE>
 
 **Examples (quotes optional):**
 ```bash
-calres add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
-calres add Sprint Planning -t 10:00 --dur 45m -c work
-calres add test 2 today at 17
-calres add -work Client Demo -t 15:00 --dur 45m
+rescal add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
+rescal add Sprint Planning -t 10:00 --dur 45m -c work
+rescal add test 2 today at 17
+rescal add -work Client Demo -t 15:00 --dur 45m
 ```
 
 ---
@@ -144,27 +144,27 @@ calres add -work Client Demo -t 15:00 --dur 45m
 
 ### Search Events (quotes optional)
 ```bash
-calres search standup
-calres search Architecture Review
+rescal search standup
+rescal search Architecture Review
 ```
 Searches across all local calendars for matching summaries, locations, and descriptions.
 
 ### Copy / Duplicate Event
 ```bash
-calres copy <UID> [-d <DATE>] [-t <TIME>] [-c <CALENDAR_ID>]
+rescal copy <UID> [-d <DATE>] [-t <TIME>] [-c <CALENDAR_ID>]
 ```
 Duplicates an existing event with a new UID. Optionally moves it to a different date, start time, or calendar while preserving its duration and details.
 
 **Examples:**
 ```bash
-calres copy 3fa85f64
-calres copy 3fa85f64 -d tomorrow
-calres copy 3fa85f64 -d 2026-09-10 -t 14:00 -c work
+rescal copy 3fa85f64
+rescal copy 3fa85f64 -d tomorrow
+rescal copy 3fa85f64 -d 2026-09-10 -t 14:00 -c work
 ```
 
 ### Delete Event
 ```bash
-calres delete <UID>
+rescal delete <UID>
 ```
 Permanently removes the event `.ics` file from the local calendar.
 
@@ -173,33 +173,41 @@ Permanently removes the event `.ics` file from the local calendar.
 ## 5. Calendar Authentication & Login
 
 ```bash
-calres login
+rescal login
 ```
 Interactively authenticates with Google Calendar: generates a secure OAuth authorization link with account selection (`prompt=select_account`) and automatically launches your default web browser to select and authorize your Google account.
+
+### CalDAV / Radicale Setup
+```bash
+rescal login --caldav <SERVER_URL> --username <USER>
+rescal login --caldav https://calendar.example.com --username user --ca-cert /path/to/root.crt
+rescal login --caldav https://calendar.example.com --username user --password-stdin < password.txt
+```
+Discovers all VEVENT calendar collections under the user home, stores credentials in `$XDG_DATA_HOME/rescal/caldav_credentials.json` (`0600`), writes `type = "caldav"` calendar entries, and performs the initial sync. `--ca-cert` adds trust for self-signed HTTPS certificates without disabling verification.
 
 ---
 
 ## 6. Remote Synchronization & Reload
 
 ```bash
-calres reload
-calres sync
-calres -r
-calres --reload
+rescal reload
+rescal sync
+rescal -r
+rescal --reload
 c reload
 c -r
 ```
-Performs an intelligent two-way synchronization across all configured remote Google Calendars using last-modified timestamps:
-- **Pulls from Remote**: When an event was updated or created in Google Calendar more recently than locally, pulls the remote changes and updates the local `.ics` file.
-- **Pushes to Remote**: When an event was created or updated locally in `calres` (e.g. resized with `Ctrl+j/k`, shifted with `Shift+J/K`, edited with `e`, created offline) more recently than on Google, pushes the update to Google Calendar.
-- **Remote Deletions**: Deletes local events when they have been cancelled/deleted in Google Calendar.
-- **Offline Deletions**: Queues offline deletions in `$XDG_STATE_HOME/calres/pending_deletions.json` and purges them on Google Calendar once online.
+Performs an intelligent two-way synchronization across all configured remote calendars (Google Calendar and CalDAV/Radicale) using last-modified timestamps:
+- **Pulls from Remote**: When an event was updated or created remotely more recently than locally, pulls the remote changes and updates the local `.ics` file.
+- **Pushes to Remote**: When an event was created or updated locally in `rescal` (e.g. resized with `Ctrl+j/k`, shifted with `Shift+J/K`, edited with `e`, created offline) more recently than remotely, pushes the update to the remote server.
+- **Remote Deletions**: Deletes local events when they were removed remotely.
+- **Offline Deletions**: Queues offline deletions in `$XDG_STATE_HOME/rescal/` and purges them on the remote server once online.
 
 ---
 
 ## 7. Interactive Mode
 
-Running `calres` without command arguments launches the interactive TUI:
+Running `rescal` without command arguments launches the interactive TUI:
 ```bash
-calres
+rescal
 ```

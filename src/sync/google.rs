@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 use std::fmt::Write;
 
-pub const DEFAULT_CLIENT_ID: &str = "calres-terminal-calendar.apps.googleusercontent.com";
+pub const DEFAULT_CLIENT_ID: &str = "rescal-terminal-calendar.apps.googleusercontent.com";
 pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8085";
 pub const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
@@ -165,7 +165,7 @@ pub fn listen_for_auth_code(listener: std::net::TcpListener) -> Result<String> {
 <html>
 <head>
   <meta charset="utf-8">
-  <title>calres - Authorization Successful</title>
+  <title>rescal - Authorization Successful</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #16161e; color: #c0caf5; display: flex; justify-content: center; align-items: center; height: 80vh; margin: 0; }
     .card { background: #1f2335; border: 1px solid #7aa2f7; border-radius: 12px; padding: 40px; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,0.6); max-width: 500px; }
@@ -177,7 +177,7 @@ pub fn listen_for_auth_code(listener: std::net::TcpListener) -> Result<String> {
 <body>
   <div class="card">
     <h1>✓ Google Authorization Successful!</h1>
-    <p>Your Google Calendar account has been successfully authorized for <strong>calres</strong>.</p>
+    <p>Your Google Calendar account has been successfully authorized for <strong>rescal</strong>.</p>
     <div class="badge">You can close this tab and return to your terminal.</div>
   </div>
 </body>
@@ -188,7 +188,7 @@ pub fn listen_for_auth_code(listener: std::net::TcpListener) -> Result<String> {
                 format!(
                     r#"<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>calres - Authorization Failed</title></head>
+<head><meta charset="utf-8"><title>rescal - Authorization Failed</title></head>
 <body style="background:#16161e;color:#f7768e;font-family:sans-serif;text-align:center;padding:50px;">
   <h1>Authorization Failed</h1>
   <p>{}</p>
@@ -233,7 +233,7 @@ pub struct GoogleTokens {
     pub client_secret: Option<String>,
 }
 
-/// Loads saved Google OAuth tokens from $XDG_DATA_HOME/calres/google_tokens.json if present
+/// Loads saved Google OAuth tokens from $XDG_DATA_HOME/rescal/google_tokens.json if present
 pub fn load_google_tokens() -> Result<GoogleTokens> {
     let data_dir = crate::config::Config::calendars_dir()?.parent().unwrap().to_path_buf();
     let token_path = data_dir.join("google_tokens.json");
@@ -295,7 +295,7 @@ pub fn exchange_code_for_tokens(
     Ok(tokens)
 }
 
-/// Securely saves Google OAuth tokens into $XDG_DATA_HOME/calres/google_tokens.json (mode 0600)
+/// Securely saves Google OAuth tokens into $XDG_DATA_HOME/rescal/google_tokens.json (mode 0600)
 pub fn save_google_tokens(tokens: &GoogleTokens) -> Result<std::path::PathBuf> {
     let data_dir = crate::config::Config::calendars_dir()?.parent().unwrap().to_path_buf();
     let token_path = data_dir.join("google_tokens.json");
@@ -823,7 +823,7 @@ impl GoogleCalendarClient {
         }
 
         let mut tokens = load_google_tokens()
-            .map_err(|e| anyhow::anyhow!("Google credentials not found (please run 'calres login'): {}", e))?;
+            .map_err(|e| anyhow::anyhow!("Google credentials not found (please run 'rescal login'): {}", e))?;
 
         let cal_dir = crate::config::Config::calendars_dir()?.join(&self.calendar_id);
         std::fs::create_dir_all(&cal_dir)?;
@@ -1056,7 +1056,7 @@ impl GoogleCalendarClient {
 
         if !read_only {
             for (_uid, local_ev) in local_events {
-                // Only push events newly created locally in calres (identifiable by standard UUID format)
+                // Only push events newly created locally in rescal (identifiable by standard UUID format)
                 if uuid::Uuid::parse_str(&local_ev.uid).is_ok() {
                     match create_remote_event(remote_cal_id, &local_ev) {
                         Ok((new_id, new_up)) => {

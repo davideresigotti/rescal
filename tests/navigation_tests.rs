@@ -1,13 +1,13 @@
-use calres::config::Config;
-use calres::store::Store;
-use calres::tui::app::{App, ViewMode};
+use rescal::config::Config;
+use rescal::store::Store;
+use rescal::tui::app::{App, ViewMode};
 use chrono::{NaiveDate, Timelike};
 
 #[test]
 fn test_unified_date_cursor_invariant() {
     let config = Config::default();
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -33,7 +33,7 @@ fn test_unified_date_cursor_invariant() {
 fn test_day_navigation() {
     let config = Config::default();
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -52,7 +52,7 @@ fn test_day_navigation() {
 fn test_interval_navigation() {
     let config = Config::default();
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -77,12 +77,12 @@ fn test_interval_navigation() {
 
 #[test]
 fn test_event_navigation_jk() {
-    use calres::store::ics::Event;
+    use rescal::store::ics::Event;
     use chrono::{NaiveDateTime, NaiveTime};
 
     let config = Config::default();
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -130,16 +130,16 @@ fn test_event_navigation_jk() {
 
 #[test]
 fn test_edit_modal_lifecycle() {
-    use calres::store::ics::Event;
-    use calres::tui::app::ModalState;
+    use rescal::store::ics::Event;
+    use rescal::tui::app::ModalState;
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
-    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let tmp_dir = std::env::temp_dir().join(format!("rescal_test_{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -196,12 +196,12 @@ fn test_edit_modal_lifecycle() {
 
 #[test]
 fn test_jump_today_nearest_event() {
-    use calres::store::ics::Event;
+    use rescal::store::ics::Event;
     use chrono::{Duration, Local, NaiveDateTime};
 
     let config = Config::default();
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
     let mut app = App::new(store);
@@ -249,14 +249,14 @@ fn test_jump_today_nearest_event() {
 
 #[test]
 fn test_add_modal_defaults_and_time_sync() {
-    use calres::tui::app::ModalState;
-    use calres::tui::events::handle_key;
+    use rescal::tui::app::ModalState;
+    use rescal::tui::events::handle_key;
     use chrono::{Duration, NaiveTime};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     let config = Config::default();
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
     let mut app = App::new(store);
@@ -372,18 +372,18 @@ fn test_add_modal_defaults_and_time_sync() {
 
 #[test]
 fn test_copy_event_modal_and_c_key() {
-    use calres::store::ics::Event;
-    use calres::tui::app::ModalState;
-    use calres::tui::events::handle_key;
+    use rescal::store::ics::Event;
+    use rescal::tui::app::ModalState;
+    use rescal::tui::events::handle_key;
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let tmp_dir = std::env::temp_dir().join(format!("rescal_test_{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -476,17 +476,17 @@ fn test_copy_event_modal_and_c_key() {
 
 #[test]
 fn test_yank_and_paste_with_hourly_movement() {
-    use calres::store::ics::Event;
-    use calres::tui::events::handle_key;
+    use rescal::store::ics::Event;
+    use rescal::tui::events::handle_key;
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let tmp_dir = std::env::temp_dir().join(format!("rescal_test_{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -563,18 +563,18 @@ fn test_yank_and_paste_with_hourly_movement() {
 
 #[test]
 fn test_x_delete_and_d_duplicate_keys() {
-    use calres::store::ics::Event;
-    use calres::tui::app::ModalState;
-    use calres::tui::events::handle_key;
+    use rescal::store::ics::Event;
+    use rescal::tui::app::ModalState;
+    use rescal::tui::events::handle_key;
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let tmp_dir = std::env::temp_dir().join(format!("rescal_test_{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 
@@ -617,15 +617,15 @@ fn test_x_delete_and_d_duplicate_keys() {
 
 #[test]
 fn test_r_key_triggers_sync() {
-    use calres::tui::events::handle_key;
+    use rescal::tui::events::handle_key;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let tmp_dir = std::env::temp_dir().join(format!("calres_test_{}", uuid::Uuid::new_v4()));
+    let tmp_dir = std::env::temp_dir().join(format!("rescal_test_{}", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
     let store = Store {
-        index: calres::store::EventIndex::new(),
+        index: rescal::store::EventIndex::new(),
         config,
     };
 

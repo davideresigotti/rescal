@@ -43,7 +43,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         }
     };
 
-    let title_prefix = Span::styled(" calres ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+    let title_prefix = Span::styled(" rescal ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
     let tabs = vec![
         Span::raw(" ["),
         Span::styled("1 Day (3-Col)", tab_style(ViewMode::Day)),
@@ -91,7 +91,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
         const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         let spin = SPINNER[app.sync_spinner_idx % SPINNER.len()];
         let p = Paragraph::new(Span::styled(
-            format!(" {} Syncing calendars with Google...", spin),
+            format!(" {} Syncing calendars...", spin),
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -175,7 +175,7 @@ fn render_modals(f: &mut Frame, app: &App) {
                 Line::from("  d                 - Duplicate selected event (prefilled modal)"),
                 Line::from("  x / Del           - Delete selected event (prompts confirmation)"),
                 Line::from("  a / e             - Add event / Edit event"),
-                Line::from("  r / s             - Reload & synchronize with Google Calendar"),
+                Line::from("  r / s             - Reload & synchronize with remote calendars"),
                 Line::from("  Shift+J / Shift+K - Move event later / earlier by 15m (in-place)"),
                 Line::from("  Shift+H / Shift+L - Move event to prev / next day"),
                 Line::from("  Ctrl+j / Ctrl+k   - Extend / shrink duration by 15m (min 15m)"),

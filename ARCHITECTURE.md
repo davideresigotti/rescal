@@ -1,19 +1,19 @@
-# calres — System Architecture & Module Specification
+# rescal — System Architecture & Module Specification
 
 ## 1. System Overview & Core Behaviour
 
-`calres` is an ultra-fast, offline-first, keyboard-driven terminal calendar (CLI + TUI) written in Rust, designed for Linux power users who work in tmux, Neovim, and the shell.
+`rescal` is an ultra-fast, offline-first, keyboard-driven terminal calendar (CLI + TUI) written in Rust, designed for Linux power users who work in tmux, Neovim, and the shell.
 
 ### Core Capabilities:
 1. **Instantaneous CLI Execution**:
-   - Shell aliases: `c`, `cal`, `calres`.
+   - Shell aliases: `c`, `cal`, `rescal`.
    - Fast read commands (`c -t`, `c --today`, `c -w`, `c --week`, `c -work`) dump schedule data to `stdout` and exit immediately with sub-10ms startup.
    - Fast event creation via natural language expressions or concise flags (quotes optional):
      ```bash
      c Dinner with friends tomorrow at 8pm
      c add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
      ```
-2. **Interactive TUI Mode (`c`, `calres`)**:
+2. **Interactive TUI Mode (`c`, `rescal`)**:
    - Four distinct views sharing a single canonical date cursor:
      - **WEEK View (Default)**: Full-width 7-column layout (Mon–Sun) with a shared vertical hourly timeline, today highlighted, and rectangular event cards.
      - **DAY View (3-Column Vertical)**: Displays 3 consecutive days side-by-side (Yesterday | Selected Day [Active] | Tomorrow) with full-height vertical timelines.
@@ -24,10 +24,10 @@
    - **Fast In-Place Duration Resizing**: Across all views where an event is selected, pressing `Ctrl+j` (extend downwards) or `Ctrl+k` (shrink upwards) increases or decreases event duration by 15 minutes (modifies `DTEND`, minimum duration 15m, immediately persists to local `.ics`).
    - **Fast In-Place Event Shifting**: Pressing `Shift+J` (`J`) or `Shift+K` (`K`) moves the event earlier or later by 15 minutes; `Shift+H` (`H`) or `Shift+L` (`L`) shifts the event to the previous or next day, updating `DTSTART` and `DTEND` on disk and in the UI in real time.
 3. **Offline-First Local Storage**:
-   - Single source of truth: local standard RFC 5545 `.ics` files stored under `$XDG_DATA_HOME/calres/calendars/<calendar-id>/`.
+   - Single source of truth: local standard RFC 5545 `.ics` files stored under `$XDG_DATA_HOME/rescal/calendars/<calendar-id>/`.
    - 100% functional without an active network connection.
 4. **Remote Calendar Synchronization**:
-   - Two-way background synchronization with Google Calendar.
+   - Two-way background synchronization with Google Calendar and CalDAV (Radicale).
    - Non-blocking execution decoupled from UI and CLI rendering paths.
 
 ```text
@@ -55,7 +55,7 @@
                  ┌──────────────────────┴──────────────────────┐
                  ▼                                             ▼
        [Local Storage (Disk)]                        [Remote Sync (src/sync/)]
-       $XDG_DATA_HOME/calres/calendars/              - Google Calendar API
+       $XDG_DATA_HOME/rescal/calendars/              - Google Calendar API / CalDAV (Radicale)
        └── <calendar_id>/*.ics                       - Two-way conflict resolution
 ```
 
@@ -69,7 +69,7 @@ The codebase is organized under `src/` as follows:
 src/
 ├── lib.rs              # Library entry point exposing public modules
 ├── main.rs             # Application entry point, CLI arg parsing & command dispatch
-├── config.rs           # XDG-compliant config file management (~/.config/calres/config.toml)
+├── config.rs           # XDG-compliant config file management (~/.config/rescal/config.toml)
 ├── error.rs            # Domain-specific error types (CalendarError) via thiserror
 ├── cli/
 │   ├── mod.rs          # CLI command runner (CliRunner), calendar shortcut resolver (-work)
@@ -83,7 +83,8 @@ src/
 │   └── recurrence.rs   # RRULE recurring event expansion (daily, weekly, monthly, yearly)
 ├── sync/
 │   ├── mod.rs          # SyncEngine orchestrator: iterates calendars and delegates to providers
-│   └── google.rs       # Google Calendar OAuth2 flow, curl-based API client, two-way sync
+│   ├── google.rs       # Google Calendar OAuth2 flow, curl-based API client, two-way sync
+│   └── caldav.rs       # CalDAV/Radicale WebDAV client, XML parser, credential/state store, two-way sync
 └── tui/
     ├── mod.rs          # TUI lifecycle: terminal setup, alternate screen, event loop runner
     ├── app.rs          # App state: selected_date, active view, selection, modals, sync worker
@@ -114,18 +115,20 @@ src/
 - **`dirs` (v7.0)**: Cross-platform user directory resolution (fallback for XDG).
 
 ### External Runtime Dependencies
-- **`curl` CLI**: Utilized as a child process in `src/sync/google.rs` for HTTPS OAuth token exchanges, calendar listings, event creation, patches, and deletions.
+- **`curl` CLI**: Utilized as a child process in `src/sync/google.rs` and `src/sync/caldav.rs` for HTTPS OAuth/WebDAV requests, calendar listings, event creation, updates, and deletions.
 - **Filesystem (XDG Spec)**:
-  - Configuration: `$XDG_CONFIG_HOME/calres/config.toml` (default: `~/.config/calres/config.toml`)
-  - Calendars data: `$XDG_DATA_HOME/calres/calendars/<calendar_id>/*.ics`
-  - Tokens: `$XDG_DATA_HOME/calres/google_tokens.json`
-  - Offline state: `$XDG_STATE_HOME/calres/pending_deletions.json`
+  - Configuration: `$XDG_CONFIG_HOME/rescal/config.toml` (default: `~/.config/rescal/config.toml`)
+  - Calendars data: `$XDG_DATA_HOME/rescal/calendars/<calendar_id>/*.ics`
+  - Tokens: `$XDG_DATA_HOME/rescal/google_tokens.json`
+  - CalDAV credentials: `$XDG_DATA_HOME/rescal/caldav_credentials.json` (`0600`)
+  - CalDAV resource state: `$XDG_STATE_HOME/rescal/caldav_state.json`
+  - Offline state: `$XDG_STATE_HOME/rescal/pending_deletions.json`
 
 ---
 
 ## 4. Key Data Flows
 
-### Flow 1: Fast Headless Read (`calres -t`, `calres -w`, `calres -work`)
+### Flow 1: Fast Headless Read (`rescal -t`, `rescal -w`, `rescal -work`)
 ```text
 CLI invocation
   └─► Config::load()
@@ -136,7 +139,7 @@ CLI invocation
   └─► Process exits (< 10ms)
 ```
 
-### Flow 2: Quick Event Creation (`calres "Team meeting tomorrow at 10am"`)
+### Flow 2: Quick Event Creation (`rescal "Team meeting tomorrow at 10am"`)
 ```text
 CLI invocation
   └─► parser::parse_natural_event()
@@ -145,7 +148,7 @@ CLI invocation
         └─ Extracts clean summary
   └─► Store::add_event()
         ├─ Generates UUID v4 UID
-        ├─ If remote calendar (Google): calls create_remote_event() -> swaps to remote ID
+        ├─ If remote calendar (Google/CalDAV): creates the remote event
         ├─ Writes RFC 5545 .ics file with LAST-MODIFIED to disk
         └─ Inserts into EventIndex
   └─► Stdout confirmation message
@@ -153,7 +156,7 @@ CLI invocation
 
 ### Flow 3: Interactive TUI Loop
 ```text
-calres (no args)
+rescal (no args)
   └─► Store::load()
   └─► App::new(store) -> sets selected_date = today, ViewMode = Week
   └─► TuiApp::run()
@@ -176,17 +179,17 @@ calres (no args)
 - **Yank & Paste (`y` / `p`)**:
   `y` enters `YankMode` with cloned event snapshot ➔ `j`/`k` moves candidate ghost slot hourly across timeline ➔ `h`/`l` across days ➔ `p` assigns new UUID, adjusts `start`/`end`, calls `Store::add_event()`, and exits `YankMode`.
 
-### Flow 5: Two-Way Remote Synchronization (`calres reload`, `r` / `s` key)
+### Flow 5: Two-Way Remote Synchronization (`rescal reload`, `r` / `s` key)
 ```text
-calres reload / TUI trigger_sync()
+rescal reload / TUI trigger_sync()
   └─► Background thread executes SyncEngine::sync_all()
         ├─ Process pending offline deletions from pending_deletions.json
-        ├─ Fetch remote events from Google Calendar API (&showDeleted=true)
+        ├─ Fetch remote events (Google Calendar API or CalDAV REPORT)
         ├─ Intelligent Diffing:
         │    ├─ If content is identical: align LAST-MODIFIED locally without network call
         │    ├─ If remote is cancelled: delete local .ics file
         │    ├─ If remote_updated > local_mod + 2s: pull and overwrite local .ics
-        │    └─ If local_mod > remote_updated + 2s: send PATCH to Google Calendar
+        │    └─ If local_mod > remote_updated + 2s: PATCH (Google) or PUT (CalDAV)
         └─ Push locally created events (UUID format) with create_remote_event()
   └─► Sends completion signal to TUI via mpsc channel
   └─► TUI reloads Store from disk and refreshes the display
@@ -200,10 +203,10 @@ calres reload / TUI trigger_sync()
    - `App.selected_date: NaiveDate` is the single canonical source of truth for the active date.
    - Switching between Day (`1`), Week (`2`), Month (`3`), and Year (`4`) views **never** resets or recalculates the selected date.
 2. **Local Storage Authority**:
-   - Standard RFC 5545 `.ics` files stored in `$XDG_DATA_HOME/calres/calendars/<cal_id>/` are the primary persistent store.
+   - Standard RFC 5545 `.ics` files stored in `$XDG_DATA_HOME/rescal/calendars/<cal_id>/` are the primary persistent store.
    - The application functions with 100% feature completeness completely offline.
 3. **Non-Blocking UI & Sync Decoupling**:
-   - Network operations (Google Calendar API) never occur on the TUI rendering thread. Background sync uses Rust worker threads communicating via `std::sync::mpsc`.
+   - Network operations (Google Calendar API or CalDAV) never occur on the TUI rendering thread. Background sync uses Rust worker threads communicating via `std::sync::mpsc`.
 4. **Clean Terminal Restorations**:
    - Any panic or exit cleanly runs `disable_raw_mode()`, `LeaveAlternateScreen`, and `show_cursor()`.
 
@@ -212,8 +215,8 @@ calres reload / TUI trigger_sync()
 ## 6. Identified Areas for Future Refactoring
 
 For future modular improvements and agentic workflows:
-- **Networking Abstraction**: `sync/google.rs` currently relies on invoking the system `curl` binary via `std::process::Command`. Abstracting this into a native async HTTP client (`reqwest` or `ureq`) will improve portability, connection reuse, and unit testability.
-- **Decouple Store from Remote Sync**: Currently, `Store::add_event` and `Store::update_event` have direct branching for Google Calendar. Moving this into an event bus or hook interface would keep `Store` purely focused on local storage.
+- **Networking Abstraction**: `sync/google.rs` and `sync/caldav.rs` currently rely on invoking the system `curl` binary via `std::process::Command`. Abstracting this into a native async HTTP client (`reqwest` or `ureq`) will improve portability, connection reuse, and unit testability.
+- **Decouple Store from Remote Sync**: Currently, `Store::add_event` and `Store::update_event` have direct branching for Google Calendar and CalDAV. Moving this into an event bus or hook interface would keep `Store` purely focused on local storage.
 - **Parser Architecture**: `cli/parser.rs` is a single large parser file (~800 lines). Breaking it into distinct submodules (dates, times, time-ranges, tokens) will make grammar extensions cleaner.
 
 ---

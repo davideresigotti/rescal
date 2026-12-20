@@ -1,4 +1,4 @@
-# AGENTS.md — calres
+# AGENTS.md — rescal
 
 Agent instructions for this repository. Read fully before proposing or making changes.
 If something is ambiguous or conflicts with user requirements, ask the user instead of guessing.
@@ -45,7 +45,7 @@ cargo clippy -- -D warnings
 cargo build --release
 
 # Benchmark / verify headless CLI startup latency (<10ms)
-/usr/bin/time -v target/release/calres -t
+/usr/bin/time -v target/release/rescal -t
 ```
 
 ---
@@ -62,14 +62,14 @@ cargo build --release
    - **Headless CLI Path**: Commands like `c -t`, `c -w`, `c -work`, or `c "event..."` must **never** enter raw terminal mode or initialize `crossterm` alternate screens. Keep startup latency under 10ms.
    - **TUI Path**: Built with `ratatui` + `crossterm`. Only compute layouts on resize or state change; do not clone large event lists per render frame. Cleanly restore terminal state on exit or error.
 4. **Strict XDG Base Directory Compliance**:
-   - Configuration: `$XDG_CONFIG_HOME/calres/config.toml` (default: `~/.config/calres/config.toml`).
-   - Data & Calendars: `$XDG_DATA_HOME/calres/calendars/<cal_id>/*.ics` (default: `~/.local/share/calres/calendars/`).
-   - Cache: `$XDG_CACHE_HOME/calres/` (default: `~/.cache/calres/`).
-   - State & Logs: `$XDG_STATE_HOME/calres/` (default: `~/.local/state/calres/`).
+   - Configuration: `$XDG_CONFIG_HOME/rescal/config.toml` (default: `~/.config/rescal/config.toml`).
+   - Data & Calendars: `$XDG_DATA_HOME/rescal/calendars/<cal_id>/*.ics` (default: `~/.local/share/rescal/calendars/`).
+   - Cache: `$XDG_CACHE_HOME/rescal/` (default: `~/.cache/rescal/`).
+   - State & Logs: `$XDG_STATE_HOME/rescal/` (default: `~/.local/state/rescal/`).
    - **Never** write unmanaged files or dotfiles directly into `$HOME`.
 5. **Secret Protection**:
    - Passwords, OAuth tokens, and client secrets must **never** be stored in plain text in `config.toml`.
-   - Store credentials in the system secret service (`keyring-rs`, `secret-service`, or token files in `$XDG_DATA_HOME/calres/` with `0600` permissions).
+   - Store credentials in the system secret service (`keyring-rs`, `secret-service`, or token files in `$XDG_DATA_HOME/rescal/` with `0600` permissions).
 6. **Global State Consistency Across Views**:
    - The application state (`App` in `src/tui/app.rs`) owns a single canonical `selected_date: NaiveDate` (and active event ID).
    - Views do not own disconnected date state. Switching between Day (`1`), Week (`2`), Month (`3`), and Year (`4`) must always preserve the exact same selected day.
@@ -77,5 +77,5 @@ cargo build --release
    - Single source of truth is the local directory of standard RFC 5545 `.ics` files.
    - Local operations (reading, adding, shifting, resizing, deleting) must function with zero network dependency.
 8. **Decoupled & Non-Blocking Remote Sync**:
-   - Two-way background synchronization with remote providers (Google Calendar) must never block the TUI rendering loop or headless CLI reads.
+   - Two-way background synchronization with remote providers (Google Calendar, CalDAV/Radicale) must never block the TUI rendering loop or headless CLI reads.
    - Background sync operations run on worker threads and communicate via `std::sync::mpsc`.
