@@ -1,171 +1,229 @@
-# rescal 📅⚡
+# rescal
 
-A blazing-fast, keyboard-driven terminal calendar designed for power users who live in the shell, tmux, and Neovim.
+A fast, keyboard-driven terminal calendar written in **Rust** for people who live in the shell, tmux, and Neovim.
 
-Built in **Rust**, `rescal` combines an instantaneous command-line interface (<10ms) for quick agenda lookups and natural-language event creation with a full-screen interactive Terminal User Interface (TUI). It is offline-first and can automatically synchronize two-way with Google Calendar and CalDAV servers such as Radicale.
+`rescal` pairs a sub-10ms headless CLI for quick agenda lookups and natural-language event creation with a full-screen interactive TUI featuring four synchronized views, Vim keybindings, offline-first RFC 5545 `.ics` storage, and two-way sync with Google Calendar and CalDAV (Radicale).
 
----
+![Rust](https://img.shields.io/badge/rust-stable-orange?logo=rust)
+![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
-## What It Does
-
-- **Instant Agenda Inspection**: Check today's or this week's schedule right in your terminal in milliseconds, optionally filtered by calendar (e.g., work, personal, university).
-- **Natural Language Creation**: Add events simply by typing what's happening—no quotation marks or rigid formats required (`c Gym tomorrow at 17`, `c Sprint planning next mon 10am for 1h`).
-- **Interactive Full-Screen Calendar**: Four synchronized views—Week, Day, Month, and Year—powered by intuitive Vim keybindings.
-- **In-Place Event Manipulation**: Move events earlier/later or extend/shrink their duration directly in the visual timeline without opening a form.
-- **Vim-Style Yank & Paste**: Copy an event, navigate freely along the timeline across any day or hour with a live ghost preview, and paste it.
-- **Offline-First with Remote Sync**: Create, edit, and manage your events completely offline; sync changes bidirectionally with Google Calendar or CalDAV (Radicale) when online.
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="rescal interactive demo" width="100%">
+  <br>
+  <sub><a href="docs/assets/demo.mp4">Full-resolution MP4 recording</a></sub>
+</p>
 
 ---
 
-## Important CLI Commands
+## Features
 
-The CLI supports both the full name `rescal` and the short alias `c`.
+- **Instant Headless CLI (<10ms)**: Print today's or this week's agenda directly in your terminal without entering alternate-screen mode, optionally scoped to a single calendar.
+- **Natural Language Creation (No Quotes Needed)**: Add events naturally (`c Team Standup tomorrow at 10am`, `c Client Call next mon 14:30 for 45m`, `c Dinner last sat 2030-0120`).
+- **Four Synchronized TUI Views**: Switch seamlessly between **Day (3-Col)**, **Week**, **Month**, and **Year** views while preserving the exact selected date.
+- **In-Place Manipulation**: Slide events ±15m (`Shift+J`/`K`), move them across days (`Shift+H`/`L`), or resize duration ±15m (`Ctrl+j`/`Ctrl+k`) directly on the timeline.
+- **Vim-Style Yank & Paste**: Copy an event (`y`), glide its ghost preview across hours and days (`h`/`j`/`k`/`l`), and paste (`p`).
+- **Offline-First & Two-Way Sync**: All events live locally as standard `.ics` files under XDG directories. Sync bidirectionally with **Google Calendar** or **CalDAV (Radicale)** in the background without blocking the UI.
 
-### 1. Checking Your Schedule
+---
+
+## Screenshots
+
+### Week View (Default)
+Full 7-column timeline (Monday–Sunday) with 15-minute vertical precision and live in-place editing.
+
+![Week View](docs/assets/week-view.png)
+
+### Day View (3-Column Timeline)
+Side-by-side timeline of yesterday, the focused day, and tomorrow.
+
+![Day View](docs/assets/day-view.png)
+
+### Month View
+Compact month grid with activity density indicators and a live selected-day preview panel.
+
+![Month View](docs/assets/month-view.png)
+
+### Year View
+12-month overview matrix highlighting active days and the current date cursor.
+
+![Year View](docs/assets/year-view.png)
+
+### Headless CLI
+Instant agenda inspection, unquoted natural-language creation, calendar shortcuts, and full-text search.
+
+![CLI Usage](docs/assets/cli-usage.png)
+
+---
+
+## Installation
+
+### Build from Source
+
+Requires the [Rust toolchain](https://rustup.rs/) (stable).
+
 ```bash
-# View today's schedule (<10ms)
-c -t
-
-# View the full week's schedule (Monday to Sunday)
-c -w
-
-# View today's schedule for a specific calendar (e.g. work)
-c -work
-
-# View this week's schedule for a specific calendar
-c -work -w
+git clone https://github.com/davideresigotti/rescal.git
+cd rescal
+cargo install --path .
 ```
 
-### 2. Creating Events (Natural Language — No Quotes Required)
+Or build the release binary manually:
+
 ```bash
-# Relative days and simple times
+cargo build --release
+# Binary located at target/release/rescal
+```
+
+### Optional Short Alias
+
+Add a short alias to your shell config (`~/.zshrc` or `~/.bashrc`):
+
+```bash
+alias c="rescal"
+```
+
+---
+
+## CLI Usage
+
+Both `rescal` and the optional alias `c` work identically.
+
+### Schedule Inspection
+```bash
+c -t                 # Today's schedule (<10ms)
+c -w                 # Current week (Monday to Sunday)
+c -work              # Today's schedule for the "work" calendar
+c -work -w           # This week's schedule for the "work" calendar
+```
+
+### Natural Language Event Creation
+Quotation marks are optional:
+
+```bash
 c Team Standup tomorrow at 10am
 c Gym workout today at 17
-c Project Planning next monday at 10
-
-# Flexible time formats (compact, 24h, or 12h)
 c Coffee with Sarah tomorrow 1430
-c Quick check-in today at 5pm
-
-# Durations and time ranges
 c Sprint Retro next mon 14:00 for 45m
 c Dinner with friends last sat 20:30-22:00
-
-# Target a specific calendar directly
 c -work Client presentation tomorrow at 14:00
 ```
 
-### 3. Creating Events with Explicit Flags
+### Explicit Flags
 ```bash
-# Add with explicit date, start time, and duration
 c add Architecture Review -d 2026-09-10 -t 14:00 --dur 1h
-
-# Add with location and description
-c add Lunch with Alex -t 12:30 --dur 1h -l Trattoria -m "Project catchup"
+c add Lunch with Alex -t 12:30 --dur 1h -l "Downtown Cafe" -m "Project catchup"
 ```
 
-### 4. Searching & Managing Events
+### Search, List, Copy & Delete
 ```bash
-# Search events across titles, descriptions, and locations
 c search Standup
-
-# List events for a specific date or date range
 c list -d 2026-09-15
 c list --from 2026-09-01 --to 2026-09-30
-
-# Duplicate / copy an event to another date or time
 c copy <UID> -d tomorrow -t 14:00
-
-# Delete an event by UID
 c delete <UID>
 ```
 
-### 5. Two-Way Synchronization & Reload
+### Two-Way Sync & Provider Setup
 ```bash
-# Trigger two-way sync with remote calendars (Google Calendar / CalDAV)
-c reload
-c -r
-c sync
+# Sync all configured remote calendars
+c reload             # aliases: c sync, c -r
 
-# Interactive Google Calendar login & setup
+# Connect Google Calendar (interactive OAuth2)
 c login
 
-# Connect a CalDAV (Radicale) server (discovers VEVENT calendars)
-c login --caldav https://calendar.example.com --username user --ca-cert ~/.local/share/rescal/ca/radicale-root.crt
+# Connect a CalDAV server (e.g. Radicale)
+c login --caldav https://calendar.example.com --username user
+c login --caldav https://calendar.example.com --username user --ca-cert ~/.local/share/rescal/ca/root.crt
 ```
 
-### 6. Interactive TUI Mode & Help
+### Interactive TUI & Help
 ```bash
-# Launch the full interactive TUI (opens Week view by default)
-c
-
-# Comprehensive CLI manual with examples and formats
-c -h
+c                    # Launch interactive TUI (Week View)
+c -h                 # Full CLI help with formats and examples
 ```
 
 ---
 
 ## Interactive TUI Keybindings
 
-When running `c` in interactive mode, use standard Vim-inspired keys to navigate and manage events:
-
-### Switching Views
+### Views
 | Key | View | Description |
 | :---: | :--- | :--- |
-| `1` | **Day View** | 3-column timeline view (`Yesterday \| Today [Focused] \| Tomorrow`) |
-| `2` | **Week View** | Full 7-column timeline view (Monday to Sunday, default) |
-| `3` | **Month View** | Month grid with activity indicators and selected-day preview |
-| `4` | **Year View** | 12-month overview matrix with activity density badges |
-
-*Note: Your selected date is preserved automatically when switching between views.*
+| `1` | **Day** | 3-column vertical timeline (`Yesterday \| Focused \| Tomorrow`) |
+| `2` | **Week** | 7-column timeline (Monday–Sunday, default) |
+| `3` | **Month** | Month grid with activity dots and selected-day preview |
+| `4` | **Year** | 12-month overview matrix with activity indicators |
 
 ### Navigation
 | Key | Action | Description |
 | :---: | :--- | :--- |
-| `h` / `l` | Move Day | Navigate to the previous / next day column |
+| `h` / `l` | Move Day | Previous / next day |
 | `j` / `k` | Navigate Events | Move focus between events on the selected day |
-| `w` / `b` | Next / Prev Interval | Jump 1 week in Week view, 3 days in Day view, or 1 month in Month view |
-| `g` / `G` | First / Last | Jump to the first / last event on the selected day |
-| `t` | Jump to Today | Focus today's column and select the nearest event |
+| `Ctrl+e` / `Ctrl+y` | Scroll Fine | Scroll timeline down / up by 30m |
+| `Ctrl+d` / `Ctrl+u` | Scroll Page | Scroll timeline down / up by 4 hours |
+| `w` / `b` | Jump Interval | Next / previous week (or 3 days in Day, 1 month in Month, 1 year in Year) |
+| `g` / `G` | First / Last | Jump to first / last event on the selected day |
+| `t` | Today | Focus today and select the nearest event |
 
 ### In-Place Event Adjustments
 | Key | Action | Description |
 | :---: | :--- | :--- |
-| `Shift+J` / `Shift+K` | Move Time (±15m) | Slide the selected event 15 minutes earlier or later in real time |
-| `Shift+H` / `Shift+L` | Move Day (±1d) | Move the selected event to the previous or next day at the same time |
-| `Ctrl+j` / `Ctrl+k` | Resize Duration (±15m) | Extend or shrink the event duration by 15 minutes (minimum 15m) |
+| `Shift+J` / `Shift+K` | Move Time (±15m) | Slide the selected event later / earlier in real time |
+| `Shift+H` / `Shift+L` | Move Day (±1d) | Move the selected event to the previous / next day |
+| `Ctrl+j` / `Ctrl+k` | Resize (±15m) | Extend / shrink duration (minimum 15m) |
 
 ### Yank & Paste Mode
 | Key | Action | Description |
 | :---: | :--- | :--- |
-| `y` | **Yank Event** | Copies the selected event and enters Yank Mode with a ghost preview |
-| `j` / `k` (in Yank Mode) | **Move Hourly** | Move the ghost event up/down by 1-hour increments across the view |
-| `h` / `l` (in Yank Mode) | **Change Day** | Shift the ghost event to another day |
-| `p` | **Paste Event** | Places a new duplicate event at the target day and hour |
+| `y` | **Yank** | Copy the selected event and enter Yank Mode with a live ghost preview |
+| `j` / `k` | **Move Hour** | Slide the ghost preview up / down by 1-hour increments |
+| `h` / `l` | **Move Day** | Shift the ghost preview to another day |
+| `p` | **Paste** | Create a duplicate at the target date and time |
+| `Esc` / `q` | **Cancel** | Exit Yank Mode |
 
-### Event Actions & Modals
+### Actions & Modals
 | Key | Action | Description |
 | :---: | :--- | :--- |
-| `a` | Add Event | Open the event creation dialog (defaults to current time, 60m duration) |
-| `e` | Edit Event | Edit title, date, start time, end time, duration, location, and description |
-| `d` (or `c`) | Duplicate | Open duplicate dialog to copy event with new values |
-| `x` (or `Del`) | Delete Event | Prompt confirmation to delete the selected event |
-| `/` | Search | Search and filter events in real time |
-| `r` / `s` | Reload & Sync | Trigger background synchronization with remote calendars |
-| `?` | Help | Toggle the interactive help modal |
-| `q` / `Esc` | Quit / Close | Close open modal, clear search, or exit the application |
+| `a` | Add Event | Open creation modal (defaults to current time, 60m duration) |
+| `e` | Edit Event | Edit title, date, start/end time, duration, and location |
+| `d` / `c` | Duplicate | Duplicate the selected event in a prefilled modal |
+| `x` / `Del` | Delete | Confirm deletion of the selected event |
+| `/` | Search | Filter events in real time |
+| `r` / `s` | Sync | Trigger background two-way remote sync |
+| `?` | Help | Toggle keybindings overlay |
+| `q` / `Esc` | Quit / Close | Dismiss modal or exit `rescal` |
 
 ---
 
-## Language & Performance
+## Configuration & Storage
 
-`rescal` is written in **Rust** to provide:
-- **Instant startup** (<10ms) without interpreter startup overhead or heavy background runtimes.
-- **Zero UI stutter**: smooth 60fps terminal rendering and immediate keyboard responsiveness.
-- **Single static binary**: no external language dependencies required.
+`rescal` strictly follows the XDG Base Directory Specification and keeps all data and secrets outside any repository:
+
+| Purpose | Path |
+| :--- | :--- |
+| Configuration | `$XDG_CONFIG_HOME/rescal/config.toml` (`~/.config/rescal/config.toml`) |
+| Local `.ics` Calendars | `$XDG_DATA_HOME/rescal/calendars/<calendar_id>/*.ics` |
+| Google OAuth Tokens | `$XDG_DATA_HOME/rescal/google_tokens.json` (`0600`) |
+| CalDAV Credentials | `$XDG_DATA_HOME/rescal/caldav_credentials.json` (`0600`) |
+| Sync State & Queue | `$XDG_STATE_HOME/rescal/` |
+| Cache | `$XDG_CACHE_HOME/rescal/` |
+
+Credentials and OAuth tokens are never stored in plain text inside `config.toml`.
+
+---
+
+## Documentation
+
+- [Architecture & Module Overview](ARCHITECTURE.md)
+- [CLI Reference Manual](docs/CLI_REFERENCE.md)
+- [Keybindings Cheatsheet](docs/KEYBINDINGS.md)
+- [UI Specification](docs/UI_SPECIFICATION.md)
+- [Local Storage Specification](docs/STORAGE_SPEC.md)
+- [Sync Providers (Google Calendar & CalDAV/Radicale)](docs/SYNC_PROVIDERS.md)
+- [Architectural Decision Records (ADRs)](docs/adr/)
 
 ---
 
 ## License
 
-MIT OR Apache-2.0
+Dual-licensed under **MIT OR Apache-2.0**.
