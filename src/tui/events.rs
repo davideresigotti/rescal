@@ -134,6 +134,28 @@ fn handle_normal(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if key.modifiers.contains(KeyModifiers::SHIFT) {
+        match key.code {
+            KeyCode::Char('J' | 'j') | KeyCode::Down => {
+                app.shift_selected_minutes(15);
+                return;
+            }
+            KeyCode::Char('K' | 'k') | KeyCode::Up => {
+                app.shift_selected_minutes(-15);
+                return;
+            }
+            KeyCode::Char('H' | 'h') | KeyCode::Left => {
+                app.shift_selected_days(-1);
+                return;
+            }
+            KeyCode::Char('L' | 'l') | KeyCode::Right => {
+                app.shift_selected_days(1);
+                return;
+            }
+            _ => {}
+        }
+    }
+
     let timeline = matches!(app.view, ViewMode::Day | ViewMode::Week);
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => app.running = false,

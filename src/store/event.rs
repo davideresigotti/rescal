@@ -81,12 +81,14 @@ impl Event {
         }
     }
 
-    /// A copy with a new UID, as a standalone (non-override) event.
+    /// A copy with a new UID, as a standalone (non-recurring, non-override) event.
     pub fn duplicate(&self) -> Self {
         let now = Utc::now();
         Self {
             uid: uuid::Uuid::new_v4().to_string(),
             recurrence_id: None,
+            rrule: None,
+            exdates: Vec::new(),
             last_modified: Some(now),
             created: Some(now),
             ..self.clone()

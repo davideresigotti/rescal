@@ -160,7 +160,6 @@ impl EventIndex {
                     };
                     if occ.minutes_on(date).is_some() {
                         out.push(occ);
-                        break;
                     }
                 }
             }
@@ -272,5 +271,21 @@ mod tests {
         b.calendar_id = "en".into();
         let index = EventIndex::from_objects([a, b].map(CalendarObject::new));
         assert_eq!(index.count_on(day("2026-12-25")), 2);
+    }
+
+    #[test]
+    fn daily_overnight_recurrence_shows_both_segments() {
+        let mut nightly = Event::new(
+            "c",
+            "Night Shift",
+            at("2026-09-07 22:00"),
+            at("2026-09-08 02:00"),
+        );
+        nightly.rrule = Some("FREQ=DAILY;COUNT=3".into());
+        let index = EventIndex::from_objects([CalendarObject::new(nightly)]);
+        let occs = index.occurrences_on(day("2026-09-08"));
+        assert_eq!(occs.len(), 2);
+        assert_eq!(occs[0].minutes_on(day("2026-09-08")), Some((0, 120)));
+        assert_eq!(occs[1].minutes_on(day("2026-09-08")), Some((1320, 1440)));
     }
 }

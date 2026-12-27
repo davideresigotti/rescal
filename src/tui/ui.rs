@@ -94,7 +94,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
     } else {
         let hints = match app.view {
             ViewMode::Day | ViewMode::Week => {
-                "[h/l] Day  [j/k] Events  [J/K] Move  [^j/^k] Resize  [y/p] Yank/Paste  [a] Add  [e] Edit  [d] Dup  [x] Del  [r] Sync  [?] Help  [q] Quit"
+                "[h/l] Day  [j/k] Events  [H/J/K/L] Move  [^j/^k] Resize  [y/p] Yank/Paste  [a] Add  [e] Edit  [d] Dup  [x] Del  [r] Sync  [?] Help  [q] Quit"
             }
             ViewMode::Month => {
                 "[h/j/k/l] Move  [w/b] Month  [Enter] Week  [a] Add  [e] Edit  [x] Del  [r] Sync  [?] Help  [q] Quit"
@@ -148,8 +148,8 @@ fn render_modal(f: &mut Frame, app: &App) {
                 Line::from("  Ctrl+e / Ctrl+y   Scroll timeline 30 minutes"),
                 Line::from(""),
                 section("Editing in place"),
-                Line::from("  Shift+J / Shift+K Move event 15 minutes later / earlier"),
-                Line::from("  Shift+H / Shift+L Move event to previous / next day"),
+                Line::from("  Shift+J / Shift+K Move event 15 minutes later / earlier (also Shift+↓/↑)"),
+                Line::from("  Shift+H / Shift+L Move event to previous / next day (also Shift+←/→)"),
                 Line::from("  Ctrl+j / Ctrl+k   Extend / shrink by 15 minutes (min 15m)"),
                 Line::from("  y, then j/k/h/l   Yank and move the copy; p pastes, Esc cancels"),
                 Line::from(""),
@@ -173,14 +173,23 @@ fn render_modal(f: &mut Frame, app: &App) {
                 area,
             );
         }
-        Modal::ConfirmDelete { title, id } => {
+        Modal::ConfirmDelete {
+            title,
+            id,
+            occurrence_start,
+        } => {
             let calendar = app
                 .store
                 .config
                 .calendar(&id.calendar_id)
                 .map_or(id.calendar_id.as_str(), |c| c.name.as_str());
+            let prompt = if occurrence_start.is_some() || id.recurrence_id.is_some() {
+                "Delete this occurrence?"
+            } else {
+                "Delete this event?"
+            };
             let lines = vec![
-                Line::from("Delete this event?"),
+                Line::from(prompt),
                 Line::from(Span::styled(format!("\"{}\"", title), bold(Color::Yellow))),
                 Line::from(Span::styled(
                     format!("Calendar: {}", calendar),
@@ -261,7 +270,7 @@ fn render_modal(f: &mut Frame, app: &App) {
 fn render_form(f: &mut Frame, app: &App, form: &EventForm) {
     let color = match form.kind {
         super::form::FormKind::Add => Color::Cyan,
-        super::form::FormKind::Edit(_) => Color::Yellow,
+        super::form::FormKind::Edit { .. } => Color::Yellow,
         super::form::FormKind::Duplicate(_) => Color::Magenta,
     };
     let area = centered(f.area(), 64, FIELDS as u16 + 6);

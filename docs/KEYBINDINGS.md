@@ -37,12 +37,14 @@
 
 | Key | Action | Effect |
 |-----|--------|--------|
-| `Shift+J` / `J` | Move Event Down | Shifts both `DTSTART` and `DTEND` forward by 15 minutes |
-| `Shift+K` / `K` | Move Event Up | Shifts both `DTSTART` and `DTEND` backward by 15 minutes |
-| `Shift+H` / `H` | Move Event Left | Shifts event to the previous day at the same time |
-| `Shift+L` / `L` | Move Event Right | Shifts event to the next day at the same time |
+| `Shift+J` / `J` / `Shift+↓` | Move Event Down | Shifts both `DTSTART` and `DTEND` forward by 15 minutes (timed events only) |
+| `Shift+K` / `K` / `Shift+↑` | Move Event Up | Shifts both `DTSTART` and `DTEND` backward by 15 minutes (timed events only) |
+| `Shift+H` / `H` / `Shift+←` | Move Event Left | Shifts event to the previous day at the same time (timed and all-day events) |
+| `Shift+L` / `L` / `Shift+→` | Move Event Right | Shifts event to the next day at the same time (timed and all-day events) |
 | `Ctrl+j` | Extend Duration | Adds 15 minutes to `DTEND` (extends box downward) |
 | `Ctrl+k` | Shrink Duration | Subtracts 15 minutes from `DTEND` (minimum 15 minutes) |
+
+All-day events cannot be shifted by minutes; use `Shift+H`/`Shift+L` (or `Shift+←`/`→`) to move them across days. Moving or resizing a single occurrence of a recurring event detaches just that occurrence as a `RECURRENCE-ID` override, leaving past and future occurrences untouched.
 
 ---
 
@@ -65,7 +67,7 @@
 | `d` / `c` | Duplicate Event | Opens form prefilled with event details (onto the selected day) to create a copy with a new UID |
 | `x` / `Del` | Delete Event | Prompts confirmation (`y`/`Enter` delete, `n`/`Esc` cancel); deleting one occurrence of a recurring event hides just that occurrence |
 | `a` | Add Event | Opens creation form (selected day, current time, 1h, default calendar) |
-| `e` | Edit Event | Opens editing form for selected event |
+| `e` | Edit Event | Opens editing form for selected event (on a recurring event, prefills that occurrence's date and updates just that occurrence as a `RECURRENCE-ID` override) |
 | `/` | Search | Search title, location and description; `↑`/`↓` select, `Enter` jumps to the event |
 | `r` / `s` | Sync | Two-way sync with Google and CalDAV in the background; a spinner shows in the header |
 | `?` | Help | Toggle help overlay |

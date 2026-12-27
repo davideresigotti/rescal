@@ -11,7 +11,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Borders, Clear, Paragraph},
 };
 
 const SELECTED: Color = Color::Yellow;
@@ -235,6 +235,20 @@ fn draw_card(
     title_style: Style,
     detail_style: Style,
 ) {
+    if rect.height == 0 || rect.width == 0 {
+        return;
+    }
+    f.render_widget(Clear, rect);
+    if rect.height == 1 {
+        let compact = Line::from(vec![
+            Span::styled("│", border),
+            Span::styled(header.trim().to_string(), border),
+            Span::raw(" "),
+            Span::styled(title.to_string(), title_style),
+        ]);
+        f.render_widget(Paragraph::new(compact), rect);
+        return;
+    }
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(border)

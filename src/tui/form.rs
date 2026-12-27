@@ -32,7 +32,11 @@ pub const ALL_DAY: &str = "all day";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormKind {
     Add,
-    Edit(EventId),
+    Edit {
+        id: EventId,
+        /// Set when editing a single occurrence of a recurring master.
+        occurrence_start: Option<NaiveDateTime>,
+    },
     Duplicate(EventId),
 }
 
@@ -106,12 +110,12 @@ impl EventForm {
         Self {
             kind,
             fields: [
-                ev.summary.clone(),
+                ev.clean_summary(),
                 date.format("%Y-%m-%d").to_string(),
                 start,
                 end,
                 duration,
-                ev.location.clone().unwrap_or_default(),
+                ev.clean_location().unwrap_or_default(),
                 ev.calendar_id.clone(),
             ],
             active: TITLE,
@@ -123,7 +127,7 @@ impl EventForm {
     pub fn heading(&self) -> &'static str {
         match self.kind {
             FormKind::Add => " Add Event ",
-            FormKind::Edit(_) => " Edit Event ",
+            FormKind::Edit { .. } => " Edit Event ",
             FormKind::Duplicate(_) => " Duplicate Event ",
         }
     }
@@ -345,7 +349,14 @@ mod tests {
             d().and_time(NaiveTime::MIN) + Duration::days(2),
         );
         ev.all_day = true;
-        let mut form = EventForm::from_event(FormKind::Edit(ev.id()), &ev, d());
+        let mut form = EventForm::from_event(
+            FormKind::Edit {
+                id: ev.id(),
+                occurrence_start: None,
+            },
+            &ev,
+            d(),
+        );
         assert_eq!(form.fields[START], ALL_DAY);
         assert_eq!(form.fields[DURATION], "2d");
         let v = form.values(d()).unwrap();

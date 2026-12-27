@@ -26,7 +26,11 @@ pub enum Modal {
     None,
     Help,
     Search { query: String, selected: usize },
-    ConfirmDelete { id: EventId, title: String },
+    ConfirmDelete {
+        id: EventId,
+        title: String,
+        occurrence_start: Option<NaiveDateTime>,
+    },
     Form(EventForm),
 }
 
@@ -390,7 +394,9 @@ impl App {
     fn navigation_anchor(&self) -> Anchor {
         match self.selected_occurrence() {
             Some(o) if o.event.all_day => Anchor::AllDay,
-            Some(o) => Anchor::At(o.start_minutes()),
+            Some(o) => {
+                Anchor::At(o.minutes_on(self.selected_date).map_or(o.start_minutes(), |(s, _)| s))
+            }
             None => self.anchor.unwrap_or_else(|| {
                 let row = i64::from(self.scroll_row + self.viewport_rows / 2);
                 Anchor::At(row * 60 / i64::from(self.rows_per_hour().max(1)))
@@ -622,10 +628,14 @@ impl App {
         verb: &str,
         change: impl FnOnce(&mut Event) -> bool,
     ) -> Option<Event> {
-        let id = self.selected.clone()?;
-        match self.store.modify(&id, change) {
+        let occ = self.selected_occurrence()?;
+        let id = occ.id();
+        let occ_start = occ.start;
+        match self.store.modify_occurrence(&id, occ_start, change) {
             Ok(Some(ev)) => {
-                self.request_push(&id.calendar_id);
+                let new_id = ev.id();
+                self.selected = Some(new_id.clone());
+                self.request_push(&new_id.calendar_id);
                 Some(ev)
             }
             Ok(None) => None,
@@ -661,17 +671,29 @@ impl App {
 
     /// `Shift+J` / `Shift+K`: move by `delta` minutes.
     pub fn shift_selected_minutes(&mut self, delta: i64) {
+        if self.selected_event().is_some_and(|e| e.all_day) {
+            self.set_status("All-day events move by days (Shift+H / Shift+L)");
+            return;
+        }
+        let old_start_date = self.selected_occurrence().map(|o| o.start.date());
         if let Some(ev) = self.modify_selected("move", |e| {
             e.shift_minutes(delta);
             true
         }) {
-            self.selected_date = ev.start.date();
-            self.set_status(format!(
-                "Moved \"{}\" to {}-{}",
-                ev.clean_summary(),
-                ev.start.format("%H:%M"),
-                ev.end.format("%H:%M")
-            ));
+            if old_start_date == Some(self.selected_date) || self.selected_occurrence().is_none() {
+                self.selected_date = ev.start.date();
+            }
+            let when = if old_start_date != Some(ev.start.date()) {
+                format!(
+                    "{} {}-{}",
+                    ev.start.format("%a %d %b"),
+                    ev.start.format("%H:%M"),
+                    ev.end.format("%H:%M")
+                )
+            } else {
+                format!("{}-{}", ev.start.format("%H:%M"), ev.end.format("%H:%M"))
+            };
+            self.set_status(format!("Moved \"{}\" to {}", ev.clean_summary(), when));
             self.ensure_selected_visible();
         }
     }
@@ -683,31 +705,54 @@ impl App {
             true
         }) {
             self.selected_date += Duration::days(delta);
+            let time = if ev.all_day {
+                String::new()
+            } else {
+                format!(" ({}-{})", ev.start.format("%H:%M"), ev.end.format("%H:%M"))
+            };
             self.set_status(format!(
-                "Moved \"{}\" to {}",
+                "Moved \"{}\" to {}{}",
                 ev.clean_summary(),
-                self.selected_date.format("%a %d %b")
+                self.selected_date.format("%a %d %b"),
+                time
             ));
+            self.ensure_selected_visible();
         }
     }
 
     // ── delete ─────────────────────────────────────────────────────────
 
     pub fn request_delete(&mut self) {
-        if let Some(ev) = self.selected_event() {
+        if let Some(occ) = self.selected_occurrence() {
+            let occurrence_start =
+                (occ.event.recurrence_id.is_none() && occ.event.rrule.is_some())
+                    .then_some(occ.start);
             self.modal = Modal::ConfirmDelete {
-                id: ev.id(),
-                title: ev.clean_summary(),
+                id: occ.id(),
+                title: occ.event.clean_summary(),
+                occurrence_start,
             };
         }
     }
 
     pub fn confirm_delete(&mut self) {
-        if let Modal::ConfirmDelete { id, .. } = std::mem::replace(&mut self.modal, Modal::None) {
-            match self.store.delete(&id) {
-                Ok(_) => {
+        if let Modal::ConfirmDelete {
+            id,
+            occurrence_start,
+            ..
+        } = std::mem::replace(&mut self.modal, Modal::None)
+        {
+            let res = match occurrence_start {
+                Some(occ_start) => self
+                    .store
+                    .delete_occurrence(&id, occ_start)
+                    .map(|r| (r, "Occurrence deleted")),
+                None => self.store.delete(&id).map(|r| (r, "Event deleted")),
+            };
+            match res {
+                Ok((_, msg)) => {
                     self.request_push(&id.calendar_id);
-                    self.set_status("Event deleted");
+                    self.set_status(msg);
                     self.selected = None;
                     self.auto_select();
                 }
@@ -726,9 +771,19 @@ impl App {
     }
 
     pub fn open_edit_form(&mut self) {
-        match self.selected_event() {
-            Some(ev) => {
-                let form = EventForm::from_event(FormKind::Edit(ev.id()), ev, ev.start.date());
+        match self.selected_occurrence() {
+            Some(occ) => {
+                let occurrence_start =
+                    (occ.event.recurrence_id.is_none() && occ.event.rrule.is_some())
+                        .then_some(occ.start);
+                let form = EventForm::from_event(
+                    FormKind::Edit {
+                        id: occ.id(),
+                        occurrence_start,
+                    },
+                    occ.event,
+                    occ.start.date(),
+                );
                 self.modal = Modal::Form(form);
             }
             None => self.set_status("No event selected to edit"),
@@ -794,7 +849,29 @@ impl App {
                 }
                 None => Err(anyhow::anyhow!("the original event no longer exists")),
             },
-            FormKind::Edit(id) => match self.store.get(id).cloned() {
+            FormKind::Edit {
+                id,
+                occurrence_start: Some(occ_start),
+            } => {
+                if calendar != id.calendar_id {
+                    Err(anyhow::anyhow!(
+                        "A single occurrence of a recurring event cannot change calendar"
+                    ))
+                } else {
+                    match self.store.modify_occurrence(id, *occ_start, |e| {
+                        apply(e);
+                        true
+                    }) {
+                        Ok(Some(ev)) => Ok((ev.id(), None)),
+                        Ok(None) => Err(anyhow::anyhow!("the event no longer exists")),
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            FormKind::Edit {
+                id,
+                occurrence_start: None,
+            } => match self.store.get(id).cloned() {
                 Some(mut ev) => {
                     apply(&mut ev);
                     let new_id = EventId {
@@ -819,7 +896,7 @@ impl App {
                 self.selected = Some(id);
                 self.set_status(match kind {
                     FormKind::Add => format!("Created \"{}\"", values.title),
-                    FormKind::Edit(_) => format!("Updated \"{}\"", values.title),
+                    FormKind::Edit { .. } => format!("Updated \"{}\"", values.title),
                     FormKind::Duplicate(_) => format!("Duplicated \"{}\"", values.title),
                 });
                 self.ensure_selected_visible();

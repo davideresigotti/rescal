@@ -17,6 +17,7 @@ pub use index::EventIndex;
 use crate::config::Config;
 use crate::paths::{Paths, write_atomic};
 use anyhow::{Context, Result, bail};
+use chrono::NaiveDateTime;
 use std::path::Path;
 
 /// `(path, reason)` of calendar files that could not be parsed.
@@ -181,6 +182,53 @@ impl Store {
         Ok(self.get(id).cloned())
     }
 
+    /// Applies `change` to a single occurrence. For a recurring master this
+    /// detaches the occurrence at `occurrence_start` into a `RECURRENCE-ID`
+    /// override so past and future occurrences stay untouched; for standalone
+    /// events and existing overrides it delegates to [`Self::modify`].
+    pub fn modify_occurrence(
+        &mut self,
+        id: &EventId,
+        occurrence_start: NaiveDateTime,
+        change: impl FnOnce(&mut Event) -> bool,
+    ) -> Result<Option<Event>> {
+        let Some(event) = self.get(id).cloned() else {
+            return Ok(None);
+        };
+        if id.recurrence_id.is_none() && event.rrule.is_some() {
+            self.ensure_writable(&id.calendar_id)?;
+            let mut object = self
+                .index
+                .object(&id.calendar_id, &id.uid)
+                .cloned()
+                .with_context(|| format!("Event '{}' not found", id.uid))?;
+            let mut ov = event.clone();
+            ov.rrule = None;
+            ov.exdates.clear();
+            ov.recurrence_id = Some(occurrence_start);
+            ov.start = occurrence_start;
+            ov.end = occurrence_start + event.duration();
+            if !change(&mut ov) {
+                return Ok(None);
+            }
+            ov.touch();
+            if let Some(slot) = object
+                .events
+                .iter_mut()
+                .find(|e| e.recurrence_id == Some(occurrence_start))
+            {
+                *slot = ov.clone();
+            } else {
+                object.events.push(ov.clone());
+                object.events.sort_by_key(|e| e.recurrence_id);
+            }
+            write_object(&self.paths, &object)?;
+            self.index.insert(object);
+            return Ok(Some(ov));
+        }
+        self.modify(id, change)
+    }
+
     /// Deletes an event. Deleting a recurring master removes the whole series;
     /// deleting an override hides that single occurrence (EXDATE).
     pub fn delete(&mut self, id: &EventId) -> Result<Option<Event>> {
@@ -215,6 +263,38 @@ impl Store {
             }
         }
         Ok(Some(removed))
+    }
+
+    /// Deletes a single occurrence. For a recurring master this records an
+    /// `EXDATE` for `occurrence_start` so past and future occurrences stay
+    /// intact; for standalone events and overrides it delegates to
+    /// [`Self::delete`].
+    pub fn delete_occurrence(
+        &mut self,
+        id: &EventId,
+        occurrence_start: NaiveDateTime,
+    ) -> Result<Option<Event>> {
+        let Some(event) = self.get(id).cloned() else {
+            return Ok(None);
+        };
+        if id.recurrence_id.is_none() && event.rrule.is_some() {
+            self.ensure_writable(&id.calendar_id)?;
+            let mut object = self
+                .index
+                .object(&id.calendar_id, &id.uid)
+                .cloned()
+                .with_context(|| format!("Event '{}' not found", id.uid))?;
+            if let Some(master) = object.events.iter_mut().find(|e| e.recurrence_id.is_none()) {
+                if !master.exdates.contains(&occurrence_start) {
+                    master.exdates.push(occurrence_start);
+                }
+                master.touch();
+            }
+            write_object(&self.paths, &object)?;
+            self.index.insert(object);
+            return Ok(Some(event));
+        }
+        self.delete(id)
     }
 
     /// Resolves a full UID or a unique UID prefix, optionally within one calendar.

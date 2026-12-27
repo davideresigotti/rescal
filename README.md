@@ -127,9 +127,11 @@ c
 ### In-Place Event Adjustments
 | Key | Action | Description |
 | :---: | :--- | :--- |
-| `Shift+J` / `Shift+K` | Move Time (±15m) | Slide the selected event later / earlier in real time |
-| `Shift+H` / `Shift+L` | Move Day (±1d) | Move the selected event to the previous / next day |
+| `Shift+J` / `Shift+K` | Move Time (±15m) | Slide the selected timed event later / earlier (also `Shift+↓`/`↑`) |
+| `Shift+H` / `Shift+L` | Move Day (±1d) | Move the selected event to the previous / next day (also `Shift+←`/`→`) |
 | `Ctrl+j` / `Ctrl+k` | Resize (±15m) | Extend / shrink duration (minimum 15m) |
+
+Moving or resizing an occurrence of a recurring event detaches just that occurrence (leaving past and future occurrences untouched). All-day events move by days with `Shift+H`/`Shift+L`.
 
 ### Yank & Paste Mode
 | Key | Action | Description |
