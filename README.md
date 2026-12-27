@@ -1,27 +1,33 @@
 # rescal
 
-A fast, keyboard-driven terminal calendar written in **Rust** for people who live in the shell, tmux, and Neovim.
+A Vim-driven terminal calendar written in **Rust** for people who live in the shell, tmux, and Neovim.
 
-`rescal` pairs a sub-10ms headless CLI for quick agenda lookups and natural-language event creation with a full-screen interactive TUI featuring four synchronized views, Vim keybindings, offline-first RFC 5545 `.ics` storage, and two-way sync with Google Calendar and CalDAV (Radicale).
+`rescal` pairs a full-screen interactive TUI—featuring four synchronized views, Vim motions, in-place timeline editing, and yank/paste—with a sub-10ms headless CLI for quick agenda lookups and natural-language event creation. All events live locally as standard RFC 5545 `.ics` files, with optional non-blocking two-way sync for Google Calendar and CalDAV (Radicale).
 
 ![Rust](https://img.shields.io/badge/rust-stable-orange?logo=rust)
-![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="rescal interactive demo" width="100%">
+  <img src="docs/assets/demo.gif" alt="rescal interactive demo (TUI first, then headless CLI)" width="100%">
   <br>
   <sub><a href="docs/assets/demo.mp4">Full-resolution MP4 recording</a></sub>
 </p>
 
 ---
 
+## Why rescal?
+
+I created `rescal` because I love moving with Vim motions everywhere—from my editor and browser to my window manager. I wanted a calendar where navigating days, sliding meetings, resizing blocks, and copying events across the week happen purely from the keyboard without touching a mouse or trackpad, backed by a sub-10ms headless CLI whenever I just want to glance at today's schedule or drop in an event from the shell.
+
+---
+
 ## Features
 
+- **Four Synchronized TUI Views**: Switch seamlessly between **Day (3-Col)**, **Week**, **Month**, and **Year** views while preserving the exact selected date.
+- **Vim Motions & In-Place Manipulation**: Navigate with `h`/`j`/`k`/`l`, slide events ±15m (`Shift+J`/`K`), move them across days (`Shift+H`/`L`), or resize duration ±15m (`Ctrl+j`/`Ctrl+k`) directly on the timeline.
+- **Vim-Style Yank & Paste**: Copy an event (`y`), glide its ghost preview across hours and days (`h`/`j`/`k`/`l`), and paste (`p`).
 - **Instant Headless CLI (<10ms)**: Print today's or this week's agenda directly in your terminal without entering alternate-screen mode, optionally scoped to a single calendar.
 - **Natural Language Creation (No Quotes Needed)**: Add events naturally (`c Team Standup tomorrow at 10am`, `c Client Call next mon 14:30 for 45m`, `c Dinner last sat 2030-0120`).
-- **Four Synchronized TUI Views**: Switch seamlessly between **Day (3-Col)**, **Week**, **Month**, and **Year** views while preserving the exact selected date.
-- **In-Place Manipulation**: Slide events ±15m (`Shift+J`/`K`), move them across days (`Shift+H`/`L`), or resize duration ±15m (`Ctrl+j`/`Ctrl+k`) directly on the timeline.
-- **Vim-Style Yank & Paste**: Copy an event (`y`), glide its ghost preview across hours and days (`h`/`j`/`k`/`l`), and paste (`p`).
 - **Offline-First & Two-Way Sync**: All events live locally as standard `.ics` files under XDG directories. Sync bidirectionally with **Google Calendar** or **CalDAV (Radicale)** in the background without blocking the UI.
 
 ---
@@ -84,67 +90,15 @@ alias c="rescal"
 
 ---
 
-## CLI Usage
+## Interactive TUI
 
-Both `rescal` and the optional alias `c` work identically.
-
-### Schedule Inspection
-```bash
-c -t                 # Today's schedule (<10ms)
-c -w                 # Current week (Monday to Sunday)
-c -work              # Today's schedule for the "work" calendar
-c -work -w           # This week's schedule for the "work" calendar
-```
-
-### Natural Language Event Creation
-Quotation marks are optional:
+Launch the interactive TUI (defaults to Week View):
 
 ```bash
-c Team Standup tomorrow at 10am
-c Gym workout today at 17
-c Coffee with Sarah tomorrow 1430
-c Sprint Retro next mon 14:00 for 45m
-c Dinner with friends last sat 20:30-22:00
-c -work Client presentation tomorrow at 14:00
+rescal
+# or with the optional alias:
+c
 ```
-
-### Explicit Flags
-```bash
-c add Architecture Review -d 2026-09-10 -t 14:00 --dur 1h
-c add Lunch with Alex -t 12:30 --dur 1h -l "Downtown Cafe" -m "Project catchup"
-```
-
-### Search, List, Copy & Delete
-```bash
-c search Standup
-c list -d 2026-09-15
-c list --from 2026-09-01 --to 2026-09-30
-c copy <UID> -d tomorrow -t 14:00
-c delete <UID>
-```
-
-### Two-Way Sync & Provider Setup
-```bash
-# Sync all configured remote calendars
-c reload             # aliases: c sync, c -r
-
-# Connect Google Calendar (interactive OAuth2)
-c login
-
-# Connect a CalDAV server (e.g. Radicale)
-c login --caldav https://calendar.example.com --username user
-c login --caldav https://calendar.example.com --username user --ca-cert ~/.local/share/rescal/ca/root.crt
-```
-
-### Interactive TUI & Help
-```bash
-c                    # Launch interactive TUI (Week View)
-c -h                 # Full CLI help with formats and examples
-```
-
----
-
-## Interactive TUI Keybindings
 
 ### Views
 | Key | View | Description |
@@ -195,6 +149,65 @@ c -h                 # Full CLI help with formats and examples
 
 ---
 
+## Headless CLI Usage
+
+Both `rescal` and the optional alias `c` work identically without entering alternate-screen mode.
+
+### Schedule Inspection
+```bash
+c -t                 # Today's schedule (<10ms)
+c -w                 # Current week (Monday to Sunday)
+c -work              # Today's schedule for the "work" calendar
+c -work -w           # This week's schedule for the "work" calendar
+```
+
+### Natural Language Event Creation
+Quotation marks are optional:
+
+```bash
+c Team Standup tomorrow at 10am
+c Gym workout today at 17
+c Coffee with Sarah tomorrow 1430
+c Sprint Retro next mon 14:00 for 45m
+c Dinner with friends last sat 20:30-22:00
+c -work Client presentation tomorrow at 14:00
+```
+
+### Explicit Flags
+```bash
+c add Architecture Review -d 2026-09-10 -t 14:00 --dur 1h
+c add Lunch with Alex -t 12:30 --dur 1h -l "Downtown Cafe" -m "Project catchup"
+```
+
+### Search, List, Copy & Delete
+```bash
+c search Standup
+c list -d 2026-09-15
+c list --from 2026-09-01 --to 2026-09-30
+c copy <UID> -d tomorrow -t 14:00
+c delete <UID>
+```
+
+### Two-Way Sync & Provider Setup
+```bash
+# Sync all configured remote calendars
+c reload             # aliases: c sync, c -r
+
+# Connect Google Calendar (interactive OAuth2)
+c login
+
+# Connect a CalDAV server (e.g. Radicale)
+c login --caldav https://calendar.example.com --username user
+c login --caldav https://calendar.example.com --username user --ca-cert ~/.local/share/rescal/ca/root.crt
+```
+
+### Help
+```bash
+c -h                 # Full CLI help with formats and examples
+```
+
+---
+
 ## Configuration & Storage
 
 `rescal` strictly follows the XDG Base Directory Specification and keeps all data and secrets outside any repository:
@@ -224,6 +237,12 @@ Credentials and OAuth tokens are never stored in plain text inside `config.toml`
 
 ---
 
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, coding guidelines, and pull request checks.
+
+---
+
 ## License
 
-Dual-licensed under **MIT OR Apache-2.0**.
+Dual-licensed under **[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)**.

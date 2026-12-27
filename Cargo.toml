@@ -2,6 +2,13 @@
 name = "rescal"
 version = "0.1.0"
 edition = "2024"
+authors = ["Davide Resigotti"]
+description = "A Vim-driven terminal calendar TUI and sub-10ms headless CLI with offline-first .ics storage and Google Calendar / CalDAV sync"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/davideresigotti/rescal"
+readme = "README.md"
+keywords = ["calendar", "tui", "vim", "cli", "caldav"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 anyhow = "1.0.104"
