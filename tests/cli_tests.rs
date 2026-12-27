@@ -502,10 +502,7 @@ fn test_cli_copy_by_uid() {
         custom_data_dir: Some(tmp_dir.clone()),
     };
 
-    let mut store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let mut store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let d1 = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
     let t1 = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
@@ -594,6 +591,80 @@ fn test_multiline_location_and_summary_single_row_formatting() {
         formatted,
         "  17:40 - 19:10 │ Calisthenics Session [123 Example Street, Suite 4B, City, Country]"
     );
+}
+
+#[test]
+fn test_parse_duration_edge_cases() {
+    assert!(parse_duration("0m").is_err());
+    assert!(parse_duration("0h").is_err());
+    assert!(parse_duration("-1h").is_err());
+    assert!(parse_duration("1h-30m").is_err());
+    assert!(parse_duration("").is_err());
+
+    assert_eq!(parse_duration("2 hours").unwrap(), Duration::hours(2));
+    assert_eq!(parse_duration("1 hour").unwrap(), Duration::hours(1));
+    assert_eq!(parse_duration("45 mins").unwrap(), Duration::minutes(45));
+    assert_eq!(parse_duration("30 minutes").unwrap(), Duration::minutes(30));
+
+    let base_date = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+    let res = parse_natural_event("Workshop tomorrow at 10am for 2 hours", base_date).unwrap();
+    assert_eq!(res.summary, "Workshop");
+    assert_eq!(res.end - res.start, Duration::hours(2));
+
+    let res2 = parse_natural_event("Call today at 14:00 for 30 mins", base_date).unwrap();
+    assert_eq!(res2.summary, "Call");
+    assert_eq!(res2.end - res2.start, Duration::minutes(30));
+}
+
+#[test]
+fn test_cli_delete_by_uid_prefix_and_ambiguity() {
+    use rescal::cli::CliRunner;
+    use rescal::config::Config;
+    use rescal::store::ics::Event;
+    use rescal::store::Store;
+    use chrono::NaiveDateTime;
+
+    let tmp_dir = std::env::temp_dir().join(format!("rescal_del_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut config = Config::default();
+    config.custom_data_dir = Some(tmp_dir.clone());
+    let mut store = Store::from_parts(rescal::store::EventIndex::new(), config);
+
+    let d = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+    let t1 = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+    let t2 = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+    for uid in ["dup-prefix-1", "dup-prefix-2", "unique-id-99"] {
+        store
+            .add_event(Event::new(
+                uid.to_string(),
+                "default".to_string(),
+                format!("Event {uid}"),
+                NaiveDateTime::new(d, t1),
+                NaiveDateTime::new(d, t2),
+            ))
+            .unwrap();
+    }
+
+    // Ambiguous prefix must NOT delete either event.
+    CliRunner::delete_by_uid(&mut store, "dup-prefix-", None).unwrap();
+    assert_eq!(store.index.len(), 3);
+
+    // Unique prefix deletes exactly the matching event.
+    CliRunner::delete_by_uid(&mut store, "unique-id", None).unwrap();
+    assert_eq!(store.index.len(), 2);
+    assert!(store.index.get("unique-id-99").is_none());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_reserved_caldav_flags() {
+    use rescal::cli::is_reserved_flag;
+    assert!(is_reserved_flag("caldav"));
+    assert!(is_reserved_flag("username"));
+    assert!(is_reserved_flag("password-stdin"));
+    assert!(is_reserved_flag("ca-cert"));
+    assert!(is_reserved_flag("sync"));
 }
 
 

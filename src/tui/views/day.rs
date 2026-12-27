@@ -90,8 +90,9 @@ fn render_single_day(
 
     // Render events list using TimelineLayout
     let events = app.store.index.events_for_date(date);
-    let positioned = crate::tui::layout::TimelineLayout::layout_day_events(
+    let positioned = crate::tui::layout::TimelineLayout::layout_day_events_for_date(
         &events,
+        date,
         events_area,
         app.scroll_row,
         app.rows_per_hour(),

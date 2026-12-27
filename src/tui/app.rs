@@ -91,6 +91,9 @@ pub struct App {
     pub is_syncing: bool,
     pub sync_rx: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     pub sync_spinner_idx: usize,
+    /// Channel for receiving updated remote UIDs from background Google event creation
+    pub remote_id_tx: std::sync::mpsc::Sender<(String, Event)>,
+    pub remote_id_rx: std::sync::mpsc::Receiver<(String, Event)>,
 }
 
 impl App {
@@ -100,6 +103,7 @@ impl App {
         let default_height = 48;
         let rph = crate::tui::layout::TimelineLayout::rows_per_hour(default_height);
         let scroll_row = (default_scroll_hour as u16) * rph;
+        let (remote_id_tx, remote_id_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             store,
             view_mode: ViewMode::Week,
@@ -116,6 +120,8 @@ impl App {
             is_syncing: false,
             sync_rx: None,
             sync_spinner_idx: 0,
+            remote_id_tx,
+            remote_id_rx,
         };
         app.select_nearest_event_to_now();
         app
@@ -134,13 +140,24 @@ impl App {
 
         let mut config = self.store.config.clone();
         std::thread::spawn(move || {
-            let res = crate::sync::SyncEngine::sync_all(&mut config)
+            let res = crate::sync::SyncEngine::sync_all_quiet(&mut config)
                 .map_err(|e| e.to_string());
             let _ = tx.send(res);
         });
     }
 
     pub fn check_sync_status(&mut self) {
+        while let Ok((old_uid, updated)) = self.remote_id_rx.try_recv() {
+            let new_uid = updated.uid.clone();
+            if old_uid != new_uid {
+                self.store.index.remove(&old_uid);
+                if self.selected_event_uid.as_deref() == Some(old_uid.as_str()) {
+                    self.selected_event_uid = Some(new_uid);
+                }
+            }
+            self.store.index.insert(updated);
+        }
+
         if let Some(ref rx) = self.sync_rx {
             match rx.try_recv() {
                 Ok(Ok(count)) => {
@@ -586,7 +603,7 @@ impl App {
         if let ModalState::DeleteConfirm { uid, .. } = &self.modal {
             if let Some(ev) = self.store.index.get(uid) {
                 let cal_id = ev.calendar_id.clone();
-                let _ = self.store.delete_event(uid, &cal_id);
+                let _ = self.store.delete_event_async(uid, &cal_id);
                 self.set_status("Event deleted");
             }
             self.selected_event_uid = None;
@@ -678,7 +695,10 @@ impl App {
                 created: Some(Utc::now()),
             };
 
-            if let Ok(real_uid) = self.store.add_event(event) {
+            if let Ok(real_uid) = self
+                .store
+                .add_event_async(event, Some(self.remote_id_tx.clone()))
+            {
                 self.selected_event_uid = Some(real_uid);
             } else {
                 self.selected_event_uid = Some(uid);
@@ -769,7 +789,10 @@ impl App {
             created: Some(Utc::now()),
         };
 
-        if let Ok(real_uid) = self.store.add_event(new_event) {
+        if let Ok(real_uid) = self
+            .store
+            .add_event_async(new_event, Some(self.remote_id_tx.clone()))
+        {
             self.selected_event_uid = Some(real_uid);
         } else {
             self.selected_event_uid = Some(new_uid);
@@ -879,7 +902,10 @@ impl App {
                 created: Some(Utc::now()),
             };
 
-            if let Ok(real_uid) = self.store.add_event(event) {
+            if let Ok(real_uid) = self
+                .store
+                .add_event_async(event, Some(self.remote_id_tx.clone()))
+            {
                 self.selected_event_uid = Some(real_uid);
             } else {
                 self.selected_event_uid = Some(uid);
@@ -989,7 +1015,7 @@ impl App {
                 created: existing.created,
             };
 
-            let _ = self.store.update_event(updated);
+            let _ = self.store.update_event_async(updated);
             self.selected_date = date;
             self.set_status("Event updated");
         }

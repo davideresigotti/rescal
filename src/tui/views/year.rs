@@ -39,6 +39,7 @@ pub fn render_year_view(f: &mut Frame, app: &App, area: Rect) {
         ])
         .split(inner);
 
+    let today = Local::now().date_naive();
     for r in 0..4 {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
@@ -51,13 +52,12 @@ pub fn render_year_view(f: &mut Frame, app: &App, area: Rect) {
 
         for c in 0..3 {
             let month = (r * 3 + c + 1) as u32;
-            render_mini_month(f, app, cols[c], year, month);
+            render_mini_month(f, app, cols[c], year, month, today);
         }
     }
 }
 
-fn render_mini_month(f: &mut Frame, app: &App, area: Rect, year: i32, month: u32) {
-    let today = Local::now().date_naive();
+fn render_mini_month(f: &mut Frame, app: &App, area: Rect, year: i32, month: u32, today: NaiveDate) {
     let sel = app.selected_date;
 
     let month_name = match month {

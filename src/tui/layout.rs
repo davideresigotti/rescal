@@ -72,10 +72,32 @@ impl TimelineLayout {
     }
 
     /// Calculate Rect for each event within a day column mapped to the timeline.
-    /// Supports multi-event overlap clustering (columns split width).
+    /// Supports multi-event overlap clustering (sweep-line, handles transitive overlaps).
     /// Guarantees minimum height of 2 rows so time and title are always clearly visible.
     pub fn layout_day_events<'a>(
         events: &[&'a Event],
+        column_inner: Rect,
+        scroll_row: u16,
+        rows_per_hour: u16,
+    ) -> Vec<PositionedEvent<'a>> {
+        Self::layout_day_events_inner(events, None, column_inner, scroll_row, rows_per_hour)
+    }
+
+    /// Calculate Rect for each event clipped to `date` (00:00..=24:00),
+    /// correctly rendering overnight / midnight-crossing events on each day they span.
+    pub fn layout_day_events_for_date<'a>(
+        events: &[&'a Event],
+        date: chrono::NaiveDate,
+        column_inner: Rect,
+        scroll_row: u16,
+        rows_per_hour: u16,
+    ) -> Vec<PositionedEvent<'a>> {
+        Self::layout_day_events_inner(events, Some(date), column_inner, scroll_row, rows_per_hour)
+    }
+
+    fn layout_day_events_inner<'a>(
+        events: &[&'a Event],
+        clip_date: Option<chrono::NaiveDate>,
         column_inner: Rect,
         scroll_row: u16,
         rows_per_hour: u16,
@@ -86,34 +108,69 @@ impl TimelineLayout {
 
         let rph = rows_per_hour.max(1) as i64;
 
-        // Filter out all-day events
-        let timed_events: Vec<&'a Event> = events.iter().copied().filter(|e| !e.all_day).collect();
+        // Compute effective [start_mins, end_mins] on the target day for timed events.
+        let mut items: Vec<(&'a Event, i64, i64)> = events
+            .iter()
+            .copied()
+            .filter(|e| !e.all_day)
+            .map(|e| {
+                let (eff_start, eff_end) = if let Some(date) = clip_date {
+                    let s = if e.start.date() < date {
+                        0
+                    } else {
+                        (e.start.time().hour() as i64) * 60 + (e.start.time().minute() as i64)
+                    };
+                    let en = if e.end.date() > date {
+                        Self::TOTAL_MINUTES
+                    } else {
+                        (e.end.time().hour() as i64) * 60 + (e.end.time().minute() as i64)
+                    };
+                    let clamped_end = if en <= s {
+                        (s + 15).min(Self::TOTAL_MINUTES)
+                    } else {
+                        en
+                    };
+                    (s, clamped_end)
+                } else {
+                    let s = (e.start.time().hour() as i64) * 60 + (e.start.time().minute() as i64);
+                    let dur = e.duration_minutes().max(15);
+                    (s, s + dur)
+                };
+                (e, eff_start, eff_end)
+            })
+            .collect();
 
-        // 1. Group overlapping events into clusters
-        let mut clusters: Vec<Vec<&'a Event>> = Vec::new();
-        for ev in &timed_events {
-            let mut placed = false;
-            for cluster in &mut clusters {
-                if cluster.iter().any(|other| events_overlap(ev, other)) {
-                    cluster.push(ev);
-                    placed = true;
-                    break;
-                }
-            }
-            if !placed {
-                clusters.push(vec![ev]);
+        if items.is_empty() {
+            return Vec::new();
+        }
+
+        // Sort by effective start, then end, so sweep-line clustering catches transitive overlaps.
+        items.sort_by_key(|&(_, s, en)| (s, en));
+
+        let mut clusters: Vec<Vec<(&'a Event, i64, i64)>> = Vec::new();
+        let mut cluster_max_end: i64 = 0;
+
+        for item in items {
+            let (_, s, en) = item;
+            if let Some(current) = clusters.last_mut()
+                && s < cluster_max_end
+            {
+                current.push(item);
+                cluster_max_end = cluster_max_end.max(en);
+            } else {
+                cluster_max_end = en;
+                clusters.push(vec![item]);
             }
         }
 
-        let mut positioned = Vec::new();
+        let mut positioned = Vec::with_capacity(events.len());
 
         for cluster in clusters {
             let cluster_len = cluster.len() as u16;
             let sub_col_width = column_inner.width / cluster_len.max(1);
 
-            for (slot_idx, ev) in cluster.into_iter().enumerate() {
-                let start_mins = (ev.start.time().hour() as i64) * 60 + (ev.start.time().minute() as i64);
-                let dur_mins = ev.duration_minutes().max(15);
+            for (slot_idx, (ev, start_mins, end_mins)) in cluster.into_iter().enumerate() {
+                let dur_mins = (end_mins - start_mins).max(15);
 
                 let start_row = (start_mins * rph) / 60;
                 let dur_rows = ((dur_mins * rph) / 60).max(1);
@@ -154,15 +211,6 @@ impl TimelineLayout {
 
         positioned
     }
-}
-
-fn events_overlap(a: &Event, b: &Event) -> bool {
-    let a_start = a.start.time();
-    let a_end = a.end.time();
-    let b_start = b.start.time();
-    let b_end = b.end.time();
-
-    !(a_end <= b_start || a_start >= b_end)
 }
 
 #[cfg(test)]

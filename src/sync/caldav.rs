@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static STATE_LOCK: Mutex<()> = Mutex::new(());
 
 use crate::config::{CalendarConfig, Config};
 use crate::store::ics::{Event, IcsParser};
@@ -56,14 +59,41 @@ fn save_credentials_map(map: &HashMap<String, CaldavCredential>) -> Result<()> {
     }
     let json = serde_json::to_string_pretty(map)?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json)?;
+    write_secret_file(&tmp, json.as_bytes())?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn write_secret_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&tmp, &path)?;
     Ok(())
+}
+
+fn escape_curl_config_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str(r"\\"),
+            '"' => out.push_str(r#"\""#),
+            '\r' | '\n' => {}
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 pub fn save_caldav_credential(
@@ -103,6 +133,8 @@ struct CaldavState {
 struct CalendarState {
     #[serde(default)]
     resources: HashMap<String, ResourceState>,
+    #[serde(default)]
+    ignored_hrefs: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -110,6 +142,16 @@ pub struct ResourceState {
     pub href: String,
     #[serde(default)]
     pub etag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<DateTime<Utc>>,
+}
+
+/// Returns true if the calendar has already completed at least one CalDAV sync.
+pub fn has_synced_calendar(calendar_id: &str) -> bool {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_state()
+        .map(|s| s.calendars.contains_key(calendar_id))
+        .unwrap_or(false)
 }
 
 fn state_path() -> Result<PathBuf> {
@@ -171,6 +213,7 @@ fn save_pending_deletions(items: &[PendingDeletion]) -> Result<()> {
 }
 
 pub fn queue_pending_deletion(calendar_id: &str, uid: &str) {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let href = load_state()
         .ok()
         .and_then(|s| s.calendars.get(calendar_id).cloned())
@@ -190,6 +233,7 @@ pub fn queue_pending_deletion(calendar_id: &str, uid: &str) {
 }
 
 fn record_resource(calendar_id: &str, uid: &str, resource: ResourceState) {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(mut state) = load_state() {
         let cal = state
             .calendars
@@ -201,6 +245,7 @@ fn record_resource(calendar_id: &str, uid: &str, resource: ResourceState) {
 }
 
 fn lookup_resource(calendar_id: &str, uid: &str) -> Option<ResourceState> {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     load_state()
         .ok()
         .and_then(|s| s.calendars.get(calendar_id).cloned())
@@ -208,6 +253,7 @@ fn lookup_resource(calendar_id: &str, uid: &str) -> Option<ResourceState> {
 }
 
 fn remove_resource(calendar_id: &str, uid: &str) {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(mut state) = load_state()
         && let Some(cal) = state.calendars.get_mut(calendar_id)
     {
@@ -293,22 +339,22 @@ fn xml_unescape(s: &str) -> String {
     out
 }
 
-/// Tolerant text-only XML scanner, matching local element names regardless of prefix.
-struct XmlElement {
-    local: String,
-    attrs: Vec<(String, String)>,
-    inner: String,
+/// Tolerant zero-copy XML scanner, matching local element names regardless of prefix.
+struct XmlElement<'a> {
+    local: &'a str,
+    attrs: Vec<(&'a str, &'a str)>,
+    inner: &'a str,
 }
 
-struct OpenElement {
-    local: String,
-    attrs: Vec<(String, String)>,
+struct OpenElement<'a> {
+    local: &'a str,
+    attrs: Vec<(&'a str, &'a str)>,
     inner_start: usize,
 }
 
-fn scan_elements(xml: &str) -> Vec<XmlElement> {
+fn scan_elements<'a>(xml: &'a str) -> Vec<XmlElement<'a>> {
     let mut elements = Vec::new();
-    let mut stack: Vec<OpenElement> = Vec::new();
+    let mut stack: Vec<OpenElement<'a>> = Vec::new();
     let mut pos = 0usize;
     while let Some(offset) = xml[pos..].find('<') {
         let tag_start = pos + offset;
@@ -371,7 +417,7 @@ fn scan_elements(xml: &str) -> Vec<XmlElement> {
                 elements.push(XmlElement {
                     local: open.local,
                     attrs: open.attrs,
-                    inner: xml[open.inner_start..tag_start].to_string(),
+                    inner: &xml[open.inner_start..tag_start],
                 });
             }
         } else {
@@ -383,7 +429,7 @@ fn scan_elements(xml: &str) -> Vec<XmlElement> {
                 elements.push(XmlElement {
                     local,
                     attrs,
-                    inner: String::new(),
+                    inner: "",
                 });
             } else {
                 stack.push(OpenElement {
@@ -398,13 +444,13 @@ fn scan_elements(xml: &str) -> Vec<XmlElement> {
     elements
 }
 
-fn tag_head(head: &str) -> (String, Vec<(String, String)>) {
+fn tag_head(head: &str) -> (&str, Vec<(&str, &str)>) {
     let mut tokens = split_outside_quotes(head).into_iter();
     let name = tokens.next().unwrap_or_default();
     let mut attrs = Vec::new();
     for token in tokens {
         if let Some((attr, value)) = token.split_once('=') {
-            attrs.push((attr.to_string(), unquote(value.trim()).to_string()));
+            attrs.push((attr, unquote(value.trim())));
         }
     }
     (local_name(name), attrs)
@@ -445,10 +491,10 @@ fn unquote(value: &str) -> &str {
     value
 }
 
-fn local_name(qualified: &str) -> String {
+fn local_name(qualified: &str) -> &str {
     match qualified.rsplit_once(':') {
-        Some((_, local)) => local.to_string(),
-        None => qualified.to_string(),
+        Some((_, local)) => local,
+        None => qualified,
     }
 }
 
@@ -496,12 +542,11 @@ fn last_path_segment(href: &str) -> &str {
 
 pub fn propfind_collections_body() -> String {
     r#"<?xml version="1.0" encoding="utf-8"?>
-<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CS="http://calendarserver.org/ns/">
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:prop>
     <D:resourcetype/>
     <D:displayname/>
     <C:supported-calendar-component-set/>
-    <CS:getctag/>
   </D:prop>
 </D:propfind>
 "#
@@ -525,6 +570,82 @@ pub fn report_events_body() -> String {
     .to_string()
 }
 
+pub fn report_etags_body() -> String {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:prop>
+    <D:getetag/>
+  </D:prop>
+  <C:filter>
+    <C:comp-filter name="VCALENDAR">
+      <C:comp-filter name="VEVENT"/>
+    </C:comp-filter>
+  </C:filter>
+</C:calendar-query>
+"#
+    .to_string()
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn report_multiget_body(hrefs: &[String]) -> String {
+    let mut body = String::from(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:prop>
+    <D:getetag/>
+    <C:calendar-data/>
+  </D:prop>
+"#,
+    );
+    for href in hrefs {
+        body.push_str("  <D:href>");
+        body.push_str(&xml_escape(href));
+        body.push_str("</D:href>\n");
+    }
+    body.push_str("</C:calendar-multiget>\n");
+    body
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EtagItem {
+    pub href: String,
+    pub etag: String,
+}
+
+pub fn parse_etag_report(xml: &str) -> Vec<EtagItem> {
+    let mut items = Vec::new();
+    for response in scan_elements(xml).iter().filter(|e| e.local == "response") {
+        let props = scan_elements(response.inner);
+        let Some(href) = props.iter().find(|e| e.local == "href") else {
+            continue;
+        };
+        let Some(etag) = props.iter().find(|e| e.local == "getetag") else {
+            continue;
+        };
+        let href = element_text(href.inner);
+        let etag = element_text(etag.inner);
+        if href.is_empty() || etag.is_empty() {
+            continue;
+        }
+        items.push(EtagItem { href, etag });
+    }
+    items
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaldavCollection {
     pub href: String,
@@ -536,18 +657,18 @@ pub struct CaldavCollection {
 pub fn parse_collections(xml: &str) -> Vec<CaldavCollection> {
     let mut collections = Vec::new();
     for response in scan_elements(xml).iter().filter(|e| e.local == "response") {
-        let props = scan_elements(&response.inner);
+        let props = scan_elements(response.inner);
         let Some(href) = props.iter().find(|e| e.local == "href") else {
             continue;
         };
-        let href = element_text(&href.inner);
+        let href = element_text(href.inner);
         if href.is_empty() {
             continue;
         }
         let Some(resourcetype) = props.iter().find(|e| e.local == "resourcetype") else {
             continue;
         };
-        if !scan_elements(&resourcetype.inner)
+        if !scan_elements(resourcetype.inner)
             .iter()
             .any(|e| e.local == "collection")
         {
@@ -556,17 +677,17 @@ pub fn parse_collections(xml: &str) -> Vec<CaldavCollection> {
         let display_name = props
             .iter()
             .find(|e| e.local == "displayname")
-            .map(|e| element_text(&e.inner))
+            .map(|e| element_text(e.inner))
             .filter(|t| !t.is_empty())
             .map(|t| xml_unescape(&t));
         let supports_vevent = props
             .iter()
             .find(|e| e.local == "supported-calendar-component-set")
             .map(|set| {
-                scan_elements(&set.inner).iter().any(|comp| {
+                scan_elements(set.inner).iter().any(|comp| {
                     comp.local == "comp"
                         && comp.attrs.iter().any(|(name, value)| {
-                            name == "name" && value.eq_ignore_ascii_case("VEVENT")
+                            *name == "name" && value.eq_ignore_ascii_case("VEVENT")
                         })
                 })
             })
@@ -592,15 +713,15 @@ pub struct ReportItem {
 pub fn parse_report(xml: &str) -> Vec<ReportItem> {
     let mut items = Vec::new();
     for response in scan_elements(xml).iter().filter(|e| e.local == "response") {
-        let props = scan_elements(&response.inner);
+        let props = scan_elements(response.inner);
         let Some(href) = props.iter().find(|e| e.local == "href") else {
             continue;
         };
         let Some(etag) = props.iter().find(|e| e.local == "getetag") else {
             continue;
         };
-        let href = element_text(&href.inner);
-        let etag = element_text(&etag.inner);
+        let href = element_text(href.inner);
+        let etag = element_text(etag.inner);
         if href.is_empty() || etag.is_empty() {
             continue;
         }
@@ -609,7 +730,7 @@ pub fn parse_report(xml: &str) -> Vec<ReportItem> {
         let data = props
             .iter()
             .find(|e| e.local == "calendar-data")
-            .map(|e| character_data(&e.inner))
+            .map(|e| character_data(e.inner))
             .unwrap_or_default();
         items.push(ReportItem {
             href,
@@ -653,9 +774,21 @@ fn curl_request(
 ) -> Result<HttpResponse> {
     let tmp_dir = std::env::temp_dir().join(format!("rescal-http-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700));
+    }
     let body_path = tmp_dir.join("body");
     let resp_path = tmp_dir.join("response");
     let header_path = tmp_dir.join("headers");
+    let cfg_path = tmp_dir.join("curl.cfg");
+    let curl_cfg = format!(
+        "user = \"{}:{}\"\n",
+        escape_curl_config_value(username),
+        escape_curl_config_value(password)
+    );
+    write_secret_file(&cfg_path, curl_cfg.as_bytes())?;
     if let Some(data) = body {
         fs::write(&body_path, data)?;
     }
@@ -666,10 +799,10 @@ fn curl_request(
         .arg("60")
         .arg("--connect-timeout")
         .arg("10")
+        .arg("-K")
+        .arg(&cfg_path)
         .arg("-X")
         .arg(method)
-        .arg("-u")
-        .arg(format!("{}:{}", username, password))
         .arg("-H")
         .arg("Expect:")
         .arg("-D")
@@ -822,10 +955,64 @@ impl CaldavClient {
         Ok(parse_report(&resp.body))
     }
 
-    fn get_raw(&self, href: &str) -> Result<Option<String>> {
+    fn list_remote_etags(&self) -> Result<Vec<EtagItem>> {
+        let body = report_etags_body();
+        let resp = self.request(
+            "REPORT",
+            &self.calendar_url,
+            &[
+                ("Depth", "1"),
+                ("Content-Type", "application/xml; charset=utf-8"),
+            ],
+            Some(&body),
+        )?;
+        if resp.status == 404 {
+            bail!("CalDAV collection not found: {}", self.calendar_url);
+        }
+        if resp.status != 207 {
+            bail!("CalDAV ETag REPORT failed with HTTP {}", resp.status);
+        }
+        Ok(parse_etag_report(&resp.body))
+    }
+
+    fn fetch_multiget(&self, hrefs: &[String]) -> Result<Vec<ReportItem>> {
+        let mut out = Vec::with_capacity(hrefs.len());
+        for chunk in hrefs.chunks(100) {
+            let body = report_multiget_body(chunk);
+            let resp = self.request(
+                "REPORT",
+                &self.calendar_url,
+                &[
+                    ("Depth", "1"),
+                    ("Content-Type", "application/xml; charset=utf-8"),
+                ],
+                Some(&body),
+            )?;
+            if resp.status == 207 {
+                out.extend(parse_report(&resp.body));
+            } else {
+                // Fallback to per-resource GET if server does not support multiget.
+                for href in chunk {
+                    if let Some((data, etag)) = self.get_raw_with_etag(href)? {
+                        let name = last_path_segment(href);
+                        let name = name.strip_suffix(".ics").unwrap_or(name).to_string();
+                        out.push(ReportItem {
+                            href: href.clone(),
+                            name,
+                            etag: etag.unwrap_or_default(),
+                            data,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn get_raw_with_etag(&self, href: &str) -> Result<Option<(String, Option<String>)>> {
         let resp = self.request("GET", &self.resolve_url(href), &[], None)?;
         match resp.status {
-            200 => Ok(Some(resp.body)),
+            200 => Ok(Some((resp.body, resp.etag))),
             404 => Ok(None),
             status => bail!("CalDAV GET failed with HTTP {}", status),
         }
@@ -861,13 +1048,16 @@ impl CaldavClient {
     }
 
     fn process_pending_deletions(&self) -> Result<()> {
-        let mut pending = load_pending_deletions()?;
+        let pending = {
+            let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            load_pending_deletions()?
+        };
         if pending.is_empty() {
             return Ok(());
         }
         let mut remaining = Vec::new();
-        let mut state = load_state().unwrap_or_default();
-        for item in pending.drain(..) {
+        let mut deleted_uids = Vec::new();
+        for item in pending {
             if item.calendar_id != self.calendar_id {
                 remaining.push(item);
                 continue;
@@ -877,16 +1067,21 @@ impl CaldavClient {
                 .clone()
                 .unwrap_or_else(|| self.new_resource_href(&item.uid));
             match self.delete_href(&href) {
-                Ok(()) => {
-                    if let Some(cal) = state.calendars.get_mut(&self.calendar_id) {
-                        cal.resources.remove(&item.uid);
-                    }
-                }
+                Ok(()) => deleted_uids.push(item.uid),
                 Err(_) => remaining.push(item),
             }
         }
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         save_pending_deletions(&remaining)?;
-        let _ = save_state(&state);
+        if !deleted_uids.is_empty()
+            && let Ok(mut state) = load_state()
+            && let Some(cal) = state.calendars.get_mut(&self.calendar_id)
+        {
+            for uid in deleted_uids {
+                cal.resources.remove(&uid);
+            }
+            let _ = save_state(&state);
+        }
         Ok(())
     }
 
@@ -895,9 +1090,14 @@ impl CaldavClient {
         let href = self.new_resource_href(&event.uid);
         let ics = IcsParser::serialize_to_ics_utc(event);
         let etag = self.put_raw(&href, &ics, None, true)?.unwrap_or_default();
-        let resource = ResourceState { href, etag };
+        let last_modified = event.last_modified.unwrap_or_else(Utc::now);
+        let resource = ResourceState {
+            href,
+            etag,
+            last_modified: Some(last_modified),
+        };
         record_resource(&self.calendar_id, &event.uid, resource.clone());
-        Ok((resource, event.last_modified.unwrap_or_else(Utc::now)))
+        Ok((resource, last_modified))
     }
 
     /// Updates an existing remote event, preserving unmanaged ICS properties.
@@ -907,24 +1107,29 @@ impl CaldavClient {
             .as_ref()
             .map(|r| r.href.clone())
             .unwrap_or_else(|| self.new_resource_href(&event.uid));
-        let raw = self.get_raw(&href)?;
-        let ics = match raw {
-            Some(raw) => IcsParser::merge_remote_ics(&raw, event),
-            None => IcsParser::serialize_to_ics_utc(event),
+        let (ics, fresh_etag) = match self.get_raw_with_etag(&href)? {
+            Some((raw, etag)) => (IcsParser::merge_remote_ics(&raw, event), etag),
+            None => (IcsParser::serialize_to_ics_utc(event), None),
         };
-        let if_match = existing.as_ref().map(|r| r.etag.as_str());
+        let cached_etag = existing
+            .as_ref()
+            .map(|r| r.etag.as_str())
+            .filter(|e| !e.is_empty());
+        let if_match = fresh_etag.as_deref().or(cached_etag);
         let etag = self
-            .put_raw(&href, &ics, if_match, existing.is_none())?
+            .put_raw(&href, &ics, if_match, existing.is_none() && fresh_etag.is_none())?
             .unwrap_or_else(|| if_match.unwrap_or_default().to_string());
+        let last_modified = event.last_modified.unwrap_or_else(Utc::now);
         record_resource(
             &self.calendar_id,
             &event.uid,
             ResourceState {
                 href,
-                etag: etag.clone(),
+                etag,
+                last_modified: Some(last_modified),
             },
         );
-        Ok(event.last_modified.unwrap_or_else(Utc::now))
+        Ok(last_modified)
     }
 
     /// Deletes an event from the remote collection (or queues it if offline).
@@ -946,18 +1151,25 @@ impl CaldavClient {
         }
     }
 
-    /// Two-way synchronization of a collection using last-modified conflict resolution.
+    /// Two-way synchronization of a collection using ETag-first incremental sync
+    /// and last-modified conflict resolution.
     pub fn sync(&self, read_only: bool) -> Result<usize> {
+        self.sync_with_verbosity(read_only, true)
+    }
+
+    pub fn sync_with_verbosity(&self, read_only: bool, verbose: bool) -> Result<usize> {
         let _ = self.process_pending_deletions();
 
         let cal_dir = Config::calendars_dir()?.join(&self.calendar_id);
         fs::create_dir_all(&cal_dir)?;
 
-        let mut state = load_state()?;
-        let mut cal_state = state
-            .calendars
-            .remove(&self.calendar_id)
-            .unwrap_or_default();
+        let cal_state = {
+            let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            load_state()?
+                .calendars
+                .remove(&self.calendar_id)
+                .unwrap_or_default()
+        };
         let previous_resources: HashSet<String> = cal_state.resources.keys().cloned().collect();
 
         let mut local_events: HashMap<String, Event> = HashMap::new();
@@ -965,7 +1177,7 @@ impl CaldavClient {
             for entry in fs::read_dir(&cal_dir)? {
                 let entry = entry?;
                 let path = entry.path();
-                if path.extension().map(|e| e == "ics").unwrap_or(false)
+                if path.extension().is_some_and(|e| e == "ics")
                     && let Ok(event) = IcsParser::parse_file(&path, &self.calendar_id)
                 {
                     local_events.insert(event.uid.clone(), event);
@@ -973,18 +1185,68 @@ impl CaldavClient {
             }
         }
 
-        let items = self.list_remote()?;
+        let can_incremental = !cal_state.resources.is_empty()
+            && cal_state
+                .resources
+                .values()
+                .all(|r| r.last_modified.is_some());
+
+        let mut total_synced = 0usize;
+        let mut new_resources: HashMap<String, ResourceState> = HashMap::new();
+        let mut new_ignored_hrefs: HashMap<String, String> = HashMap::new();
+
+        let items = if can_incremental {
+            let etag_items = self.list_remote_etags()?;
+            let href_to_prev: HashMap<&str, (&str, &ResourceState)> = cal_state
+                .resources
+                .iter()
+                .map(|(uid, res)| (res.href.as_str(), (uid.as_str(), res)))
+                .collect();
+
+            let mut to_fetch = Vec::new();
+            for etag_item in etag_items {
+                if cal_state.ignored_hrefs.get(&etag_item.href) == Some(&etag_item.etag) {
+                    new_ignored_hrefs.insert(etag_item.href, etag_item.etag);
+                    continue;
+                }
+                if let Some((uid, prev)) = href_to_prev.get(etag_item.href.as_str())
+                    && prev.etag == etag_item.etag
+                    && let Some(local_ev) = local_events.get(*uid)
+                    && local_ev.last_modified == prev.last_modified
+                {
+                    local_events.remove(*uid);
+                    new_resources.insert((*uid).to_string(), (*prev).clone());
+                    continue;
+                }
+                to_fetch.push(etag_item.href);
+            }
+
+            if to_fetch.is_empty() {
+                Vec::new()
+            } else {
+                self.fetch_multiget(&to_fetch)?
+            }
+        } else {
+            self.list_remote()?
+        };
+
         let mut remote_events: HashMap<String, (ReportItem, Event)> = HashMap::new();
-        let mut ignored_overrides = 0usize;
         for mut item in items {
             if item.data.is_empty() {
-                match self.get_raw(&item.href)? {
-                    Some(raw) => item.data = raw,
+                match self.get_raw_with_etag(&item.href)? {
+                    Some((raw, etag)) => {
+                        item.data = raw;
+                        if item.etag.is_empty()
+                            && let Some(e) = etag
+                        {
+                            item.etag = e;
+                        }
+                    }
                     None => continue,
                 }
             }
             if IcsParser::has_recurrence_id(&item.data) {
-                ignored_overrides += 1;
+                new_ignored_hrefs.insert(item.href, item.etag);
                 continue;
             }
             match IcsParser::parse_str(&item.data, &self.calendar_id) {
@@ -992,23 +1254,23 @@ impl CaldavClient {
                     remote_events.insert(event.uid.clone(), (item, event));
                 }
                 Err(e) => {
-                    eprintln!(
-                        "Warning: skipping unreadable CalDAV event '{}': {}",
-                        item.name, e
-                    );
+                    if verbose {
+                        eprintln!(
+                            "Warning: skipping unreadable CalDAV event '{}': {}",
+                            item.name, e
+                        );
+                    }
                 }
             }
         }
-
-        let mut total_synced = 0usize;
-        let mut new_resources: HashMap<String, ResourceState> = HashMap::new();
 
         for (uid, (item, remote_ev)) in remote_events {
             let resource = ResourceState {
                 href: item.href.clone(),
                 etag: item.etag.clone(),
+                last_modified: remote_ev.last_modified,
             };
-            new_resources.insert(uid.clone(), resource.clone());
+            new_resources.insert(uid.clone(), resource);
 
             if let Some(local_ev) = local_events.remove(&uid) {
                 if same_event_content(&local_ev, &remote_ev) {
@@ -1033,23 +1295,23 @@ impl CaldavClient {
                     match self.put_raw(&item.href, &merged, Some(&item.etag), false) {
                         Ok(new_etag) => {
                             let etag = new_etag.unwrap_or_else(|| item.etag.clone());
-                            let mut updated_ev = local_ev.clone();
-                            updated_ev.last_modified = local_ev.last_modified;
-                            let _ = IcsParser::write_to_file(&updated_ev, &cal_dir);
                             new_resources.insert(
                                 uid.clone(),
                                 ResourceState {
                                     href: item.href.clone(),
                                     etag,
+                                    last_modified: local_ev.last_modified,
                                 },
                             );
                             total_synced += 1;
                         }
                         Err(e) => {
-                            eprintln!(
-                                "Warning: Failed to update event '{}' on CalDAV server: {}",
-                                local_ev.summary, e
-                            );
+                            if verbose {
+                                eprintln!(
+                                    "Warning: Failed to update event '{}' on CalDAV server: {}",
+                                    local_ev.summary, e
+                                );
+                            }
                         }
                     }
                 } else {
@@ -1083,26 +1345,32 @@ impl CaldavClient {
                             ResourceState {
                                 href,
                                 etag: new_etag.unwrap_or_default(),
+                                last_modified: local_ev.last_modified,
                             },
                         );
                         total_synced += 1;
                     }
                     Err(e) => {
-                        eprintln!(
-                            "Warning: Failed to push local event '{}' to CalDAV: {}",
-                            local_ev.summary, e
-                        );
+                        if verbose {
+                            eprintln!(
+                                "Warning: Failed to push local event '{}' to CalDAV: {}",
+                                local_ev.summary, e
+                            );
+                        }
                     }
                 }
             }
         }
 
-        if ignored_overrides > 0 {
-            // Recurrence exceptions are not yet modeled by rescal; master events stay in sync.
-        }
-
-        cal_state.resources = new_resources;
-        state.calendars.insert(self.calendar_id.clone(), cal_state);
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = load_state().unwrap_or_default();
+        state.calendars.insert(
+            self.calendar_id.clone(),
+            CalendarState {
+                resources: new_resources,
+                ignored_hrefs: new_ignored_hrefs,
+            },
+        );
         save_state(&state)?;
         Ok(total_synced)
     }

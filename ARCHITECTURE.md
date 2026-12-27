@@ -76,11 +76,12 @@ src/
 │   ├── parser.rs       # Natural language & lenient date/time parser (regex & token scanning)
 │   └── stdout.rs       # Low-overhead terminal output formatter (plain text / ANSI tables)
 ├── store/
-│   ├── mod.rs          # Store facade: coordinates index, file I/O, mutations, and sync hooks
-│   ├── ics.rs          # RFC 5545 iCalendar parser/serializer, Event model, in-place mutators
-│   ├── index.rs        # In-memory fast query index (HashMap<String, Event>, date lookups)
+│   ├── mod.rs          # Store facade: coordinates cache, parallel load, index, I/O, and sync hooks
+│   ├── cache.rs        # Self-validating binary EventIndex cache ($XDG_CACHE_HOME/rescal/)
+│   ├── ics.rs          # RFC 5545 iCalendar parser/serializer, Event model, VALARM-safe merge
+│   ├── index.rs        # Secondary-indexed EventIndex (by_date BTreeMap, recurring, long_spanning)
 │   ├── query.rs        # Builder for filtering events by date range, calendar, and text query
-│   └── recurrence.rs   # RRULE recurring event expansion (daily, weekly, monthly, yearly)
+│   └── recurrence.rs   # RRULE recurring event expansion (daily, weekly, monthly, yearly + range)
 ├── sync/
 │   ├── mod.rs          # SyncEngine orchestrator: iterates calendars and delegates to providers
 │   ├── google.rs       # Google Calendar OAuth2 flow, curl-based API client, two-way sync
@@ -133,7 +134,7 @@ src/
 CLI invocation
   └─► Config::load()
   └─► check_calendar_shortcut() [e.g. intercepts -work]
-  └─► Store::load() -> reads local *.ics files into in-memory EventIndex
+  └─► Store::load() -> hits binary index cache (or parallel *.ics scan on miss)
   └─► CliRunner::show_today() / show_week()
   └─► StdoutPrinter formats output to stdout
   └─► Process exits (< 10ms)
@@ -161,7 +162,7 @@ rescal (no args)
   └─► App::new(store) -> sets selected_date = today, ViewMode = Week
   └─► TuiApp::run()
         ├─ crossterm::terminal::enable_raw_mode() + EnterAlternateScreen
-        └─ Event Loop (100ms tick rate):
+        └─ Event Loop (event-driven redraw; 100ms poll while syncing, 250ms idle):
               ├─ terminal.draw(render_ui)
               │    ├─ Tab bar (Header)
               │    ├─ Active View (Day / Week / Month / Year)
@@ -184,7 +185,7 @@ rescal (no args)
 rescal reload / TUI trigger_sync()
   └─► Background thread executes SyncEngine::sync_all()
         ├─ Process pending offline deletions from pending_deletions.json
-        ├─ Fetch remote events (Google Calendar API or CalDAV REPORT)
+        ├─ Fetch remote events (Google Calendar API or ETag-first CalDAV REPORT + multiget)
         ├─ Intelligent Diffing:
         │    ├─ If content is identical: align LAST-MODIFIED locally without network call
         │    ├─ If remote is cancelled: delete local .ics file

@@ -8,17 +8,37 @@ pub enum AppEvent {
     Tick,
 }
 
-pub fn handle_event(app: &mut App, timeout: Duration) -> anyhow::Result<()> {
+pub fn handle_event(app: &mut App, timeout: Duration) -> anyhow::Result<bool> {
     app.check_sync_status();
+    let mut handled = false;
     if event::poll(timeout)? {
         match event::read()? {
-            CrosstermEvent::Key(key) => handle_key(app, key),
-            CrosstermEvent::Mouse(mouse) => handle_mouse(app, mouse),
+            CrosstermEvent::Key(key) => {
+                handle_key(app, key);
+                handled = true;
+            }
+            CrosstermEvent::Mouse(mouse) => {
+                handle_mouse(app, mouse);
+                handled = true;
+            }
+            CrosstermEvent::Resize(_, _) => {
+                handled = true;
+            }
             _ => {}
         }
     }
     app.check_sync_status();
-    Ok(())
+    Ok(handled)
+}
+
+/// Shift a `NaiveDate` by `delta_months` calendar months, clamping the day to the target month's length.
+fn shift_months(date: chrono::NaiveDate, delta_months: i32) -> chrono::NaiveDate {
+    let total = date.year() * 12 + (date.month() as i32 - 1) + delta_months;
+    let year = total.div_euclid(12);
+    let month = (total.rem_euclid(12) + 1) as u32;
+    let max_day = crate::store::recurrence::days_in_month(year, month);
+    let day = date.day().min(max_day);
+    chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap_or(date)
 }
 
 fn handle_mouse(app: &mut App, mouse: crossterm::event::MouseEvent) {
@@ -62,23 +82,15 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 *selected_index = selected_index.saturating_sub(1);
             }
             KeyCode::Down => {
-                *selected_index = selected_index.saturating_add(1);
+                let count = app.store.index.search(query).len();
+                if count > 0 {
+                    *selected_index = (*selected_index + 1).min(count - 1);
+                } else {
+                    *selected_index = 0;
+                }
             }
             KeyCode::Enter => {
-                let q_lower = query.to_lowercase();
-                let matches: Vec<_> = app
-                    .store
-                    .index
-                    .all_events()
-                    .into_iter()
-                    .filter(|e| {
-                        e.summary.to_lowercase().contains(&q_lower)
-                            || e.location
-                                .as_ref()
-                                .map(|l| l.to_lowercase().contains(&q_lower))
-                                .unwrap_or(false)
-                    })
-                    .collect();
+                let matches = app.store.index.search(query);
 
                 if !matches.is_empty() {
                     let idx = (*selected_index).min(matches.len() - 1);
@@ -86,6 +98,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     app.selected_date = target.start.date();
                     app.selected_event_uid = Some(target.uid.clone());
                     app.set_status(format!("Focused: \"{}\"", target.summary));
+                    app.ensure_selected_event_visible();
                 }
                 app.modal = ModalState::None;
             }
@@ -451,14 +464,14 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('h') | KeyCode::Left => match app.view_mode {
             ViewMode::Year => {
-                app.selected_date -= chrono::Duration::days(30);
+                app.selected_date = shift_months(app.selected_date, -1);
                 app.auto_select_event();
             }
             _ => app.prev_day(),
         },
         KeyCode::Char('l') | KeyCode::Right => match app.view_mode {
             ViewMode::Year => {
-                app.selected_date += chrono::Duration::days(30);
+                app.selected_date = shift_months(app.selected_date, 1);
                 app.auto_select_event();
             }
             _ => app.next_day(),
@@ -469,7 +482,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 app.auto_select_event();
             }
             ViewMode::Year => {
-                app.selected_date += chrono::Duration::days(90);
+                app.selected_date = shift_months(app.selected_date, 3);
                 app.auto_select_event();
             }
             _ => {
@@ -482,7 +495,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 app.auto_select_event();
             }
             ViewMode::Year => {
-                app.selected_date -= chrono::Duration::days(90);
+                app.selected_date = shift_months(app.selected_date, -3);
                 app.auto_select_event();
             }
             _ => {

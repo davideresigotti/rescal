@@ -55,13 +55,15 @@ read_only = false
 ```
 
 ### Synchronization semantics
-- Pulls every `VEVENT` from the collection with `REPORT calendar-query` (etag + calendar data).
-- Resource filenames are tracked in `$XDG_STATE_HOME/rescal/caldav_state.json` because Radicale filenames do not always equal the event UID.
+- **ETag-first incremental sync**: Subsequent syncs issue a lightweight `REPORT calendar-query` requesting only `D:getetag`, compare ETags and local `LAST-MODIFIED` timestamps against cached state, and fetch only changed or new items via batched `REPORT calendar-multiget` (falling back to per-resource `GET` if the server does not return `207`). Initial syncs pull `VEVENT` payloads in a single `REPORT`.
+- Resource filenames, ETags, `LAST-MODIFIED`, and ignored `RECURRENCE-ID` override hrefs are tracked in `$XDG_STATE_HOME/rescal/caldav_state.json` (guarded by an in-process mutex for safe parallel multi-calendar sync).
+- Multiple remote calendars sync concurrently (up to 4 worker threads).
 - Remote `DTSTART`/`DTEND` values ending in `Z` are converted to local time; uploads are serialized as UTC `Z`.
-- Updates merge managed fields into the existing remote ICS payload, preserving attendees, alarms and extension properties.
+- Updates fetch the latest resource body and ETag via `GET`, merge managed fields into the existing remote ICS payload (preserving `ATTENDEE`, `VALARM`, and extension properties), and send `PUT` with the fresh `If-Match` ETag.
 - Conflict resolution uses `LAST-MODIFIED` (local newer than remote by >2s wins, otherwise remote is pulled).
 - Offline deletions queue in `$XDG_STATE_HOME/rescal/caldav_pending_deletions.json`.
-- Recurrence exceptions (`RECURRENCE-ID`) are skipped; master recurring events sync normally.
+- Recurrence exceptions (`RECURRENCE-ID`) are skipped and cached by `(href, etag)`; master recurring events sync normally.
+- Credentials are passed to `curl` via a temporary `0600` config file (`-K`) inside a `0700` directory rather than command-line `-u` arguments.
 
 ---
 

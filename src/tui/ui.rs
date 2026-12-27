@@ -424,25 +424,14 @@ fn render_modals(f: &mut Frame, app: &App) {
                     Span::raw(query.clone()),
                     Span::styled("█", Style::default().fg(Color::DarkGray)),
                 ]),
-                Line::from(Span::styled("─".repeat(area.width as usize - 4), Style::default().fg(Color::DarkGray))),
+                Line::from(Span::styled(
+                    "─".repeat((area.width as usize).saturating_sub(4)),
+                    Style::default().fg(Color::DarkGray),
+                )),
             ];
 
-            let q_lower = query.to_lowercase();
-            let matches: Vec<_> = app
-                .store
-                .index
-                .all_events()
-                .into_iter()
-                .filter(|e| {
-                    query.is_empty()
-                        || e.summary.to_lowercase().contains(&q_lower)
-                        || e.location
-                            .as_ref()
-                            .map(|l| l.to_lowercase().contains(&q_lower))
-                            .unwrap_or(false)
-                })
-                .take(10)
-                .collect();
+            let matches = app.store.index.search(query);
+            let max_visible = (area.height as usize).saturating_sub(6).clamp(1, 12);
 
             if matches.is_empty() {
                 lines.push(Line::from(Span::styled(
@@ -450,8 +439,12 @@ fn render_modals(f: &mut Frame, app: &App) {
                     Style::default().fg(Color::DarkGray),
                 )));
             } else {
-                for (i, ev) in matches.iter().enumerate() {
-                    let is_sel = i == *selected_index;
+                let sel = (*selected_index).min(matches.len() - 1);
+                let window_start = sel.saturating_sub(max_visible / 2).min(matches.len().saturating_sub(max_visible));
+                let window_end = (window_start + max_visible).min(matches.len());
+
+                for (i, ev) in matches.iter().enumerate().take(window_end).skip(window_start) {
+                    let is_sel = i == sel;
                     let cursor = if is_sel { "> " } else { "  " };
                     let style = if is_sel {
                         Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
@@ -464,7 +457,7 @@ fn render_modals(f: &mut Frame, app: &App) {
                             format!("{:<10} {:<5} ", ev.start.format("%Y-%m-%d"), ev.start.format("%H:%M")),
                             Style::default().fg(Color::DarkGray),
                         ),
-                        Span::styled(ev.summary.clone(), style),
+                        Span::styled(ev.clean_summary(), style),
                     ]));
                 }
             }

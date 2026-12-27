@@ -6,10 +6,7 @@ use chrono::{NaiveDate, Timelike};
 #[test]
 fn test_unified_date_cursor_invariant() {
     let config = Config::default();
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     let target_date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
@@ -32,10 +29,7 @@ fn test_unified_date_cursor_invariant() {
 #[test]
 fn test_day_navigation() {
     let config = Config::default();
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     let start_date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
@@ -51,10 +45,7 @@ fn test_day_navigation() {
 #[test]
 fn test_interval_navigation() {
     let config = Config::default();
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     let start_date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
@@ -81,10 +72,7 @@ fn test_event_navigation_jk() {
     use chrono::{NaiveDateTime, NaiveTime};
 
     let config = Config::default();
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     let date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
@@ -138,10 +126,7 @@ fn test_edit_modal_lifecycle() {
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     let date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
@@ -200,10 +185,7 @@ fn test_jump_today_nearest_event() {
     use chrono::{Duration, Local, NaiveDateTime};
 
     let config = Config::default();
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
     let mut app = App::new(store);
 
     let today = Local::now().date_naive();
@@ -255,10 +237,7 @@ fn test_add_modal_defaults_and_time_sync() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     let config = Config::default();
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
     let mut app = App::new(store);
 
     app.open_add_modal();
@@ -382,10 +361,7 @@ fn test_copy_event_modal_and_c_key() {
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     let date1 = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
@@ -485,10 +461,7 @@ fn test_yank_and_paste_with_hourly_movement() {
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     let date_mon = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(); // Monday
@@ -573,10 +546,7 @@ fn test_x_delete_and_d_duplicate_keys() {
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     let date = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
@@ -624,10 +594,7 @@ fn test_r_key_triggers_sync() {
     let _ = std::fs::create_dir_all(&tmp_dir);
     let mut config = Config::default();
     config.custom_data_dir = Some(tmp_dir.clone());
-    let store = Store {
-        index: rescal::store::EventIndex::new(),
-        config,
-    };
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
 
     let mut app = App::new(store);
     assert!(!app.is_syncing);
@@ -638,6 +605,147 @@ fn test_r_key_triggers_sync() {
     assert!(app.sync_rx.is_some());
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_year_view_exact_month_navigation() {
+    use rescal::tui::events::handle_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let config = Config::default();
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
+    let mut app = App::new(store);
+    app.switch_view(ViewMode::Year);
+    app.selected_date = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
+
+    // 'l' moves forward by 1 calendar month, clamping day to Feb 28 (non-leap year).
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('l'), KeyModifiers::empty()));
+    assert_eq!(app.selected_date, NaiveDate::from_ymd_opt(2026, 2, 28).unwrap());
+
+    // 'j' moves forward by 3 calendar months -> May 28.
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::empty()));
+    assert_eq!(app.selected_date, NaiveDate::from_ymd_opt(2026, 5, 28).unwrap());
+
+    // 'k' moves backward by 3 calendar months -> Feb 28.
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('k'), KeyModifiers::empty()));
+    assert_eq!(app.selected_date, NaiveDate::from_ymd_opt(2026, 2, 28).unwrap());
+
+    // 'h' moves backward by 1 calendar month -> Jan 28.
+    handle_key(&mut app, KeyEvent::new(KeyCode::Char('h'), KeyModifiers::empty()));
+    assert_eq!(app.selected_date, NaiveDate::from_ymd_opt(2026, 1, 28).unwrap());
+}
+
+#[test]
+fn test_search_modal_description_bounds_and_narrow_render() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use rescal::store::ics::Event;
+    use rescal::tui::app::ModalState;
+    use rescal::tui::events::handle_key;
+    use rescal::tui::ui::render_ui;
+    use chrono::{NaiveDateTime, NaiveTime};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let config = Config::default();
+    let store = Store::from_parts(rescal::store::EventIndex::new(), config);
+    let mut app = App::new(store);
+    let d = NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();
+
+    let mut ev = Event::new(
+        "desc-match".to_string(),
+        "default".to_string(),
+        "Weekly Meeting".to_string(),
+        NaiveDateTime::new(d, NaiveTime::from_hms_opt(10, 0, 0).unwrap()),
+        NaiveDateTime::new(d, NaiveTime::from_hms_opt(11, 0, 0).unwrap()),
+    );
+    ev.description = Some("Discuss quarterly roadmap".to_string());
+    app.store.index.insert(ev);
+
+    app.modal = ModalState::Search {
+        query: "roadmap".to_string(),
+        selected_index: 0,
+    };
+
+    // Pressing Down with 1 match keeps selected_index clamped to 0.
+    handle_key(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::empty()));
+    assert!(matches!(app.modal, ModalState::Search { selected_index: 0, .. }));
+
+    // Rendering on a very narrow terminal must not panic.
+    let backend = TestBackend::new(6, 6);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render_ui(f, &app)).unwrap();
+
+    // Pressing Enter focuses the description-matched event.
+    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()));
+    assert_eq!(app.selected_event_uid.as_deref(), Some("desc-match"));
+}
+
+#[test]
+fn test_midnight_crossing_and_transitive_overlap_layout() {
+    use ratatui::layout::Rect;
+    use rescal::store::ics::Event;
+    use rescal::tui::layout::TimelineLayout;
+    use chrono::{NaiveDateTime, NaiveTime};
+
+    let d1 = NaiveDate::from_ymd_opt(2026, 9, 5).unwrap();
+    let d2 = NaiveDate::from_ymd_opt(2026, 9, 6).unwrap();
+
+    let overnight = Event::new(
+        "overnight".to_string(),
+        "default".to_string(),
+        "Late Hangout".to_string(),
+        NaiveDateTime::new(d1, NaiveTime::from_hms_opt(22, 0, 0).unwrap()),
+        NaiveDateTime::new(d2, NaiveTime::from_hms_opt(2, 0, 0).unwrap()),
+    );
+
+    let area = Rect {
+        x: 0,
+        y: 0,
+        width: 30,
+        height: 96, // 4 rows/hour, full 24h
+    };
+
+    let pos_d1 = TimelineLayout::layout_day_events_for_date(&[&overnight], d1, area, 0, 4);
+    assert_eq!(pos_d1.len(), 1);
+    assert_eq!(pos_d1[0].rect.y, 88); // 22:00 * 4
+    assert_eq!(pos_d1[0].rect.height, 8); // 22:00..24:00 = 2h
+
+    let pos_d2 = TimelineLayout::layout_day_events_for_date(&[&overnight], d2, area, 0, 4);
+    assert_eq!(pos_d2.len(), 1);
+    assert_eq!(pos_d2[0].rect.y, 0); // 00:00
+    assert_eq!(pos_d2[0].rect.height, 8); // 00:00..02:00 = 2h
+
+    // Transitive overlap: A (10-12), B (11-14), C (13-15) must share one 3-column cluster.
+    let a = Event::new(
+        "a".to_string(),
+        "default".to_string(),
+        "A".to_string(),
+        NaiveDateTime::new(d1, NaiveTime::from_hms_opt(10, 0, 0).unwrap()),
+        NaiveDateTime::new(d1, NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    );
+    let b = Event::new(
+        "b".to_string(),
+        "default".to_string(),
+        "B".to_string(),
+        NaiveDateTime::new(d1, NaiveTime::from_hms_opt(11, 0, 0).unwrap()),
+        NaiveDateTime::new(d1, NaiveTime::from_hms_opt(14, 0, 0).unwrap()),
+    );
+    let c = Event::new(
+        "c".to_string(),
+        "default".to_string(),
+        "C".to_string(),
+        NaiveDateTime::new(d1, NaiveTime::from_hms_opt(13, 0, 0).unwrap()),
+        NaiveDateTime::new(d1, NaiveTime::from_hms_opt(15, 0, 0).unwrap()),
+    );
+
+    let pos_overlap = TimelineLayout::layout_day_events_for_date(&[&a, &b, &c], d1, area, 0, 4);
+    assert_eq!(pos_overlap.len(), 3);
+    assert_eq!(pos_overlap[0].rect.width, 10);
+    assert_eq!(pos_overlap[1].rect.width, 10);
+    assert_eq!(pos_overlap[2].rect.width, 10);
+    assert_eq!(pos_overlap[0].rect.x, 0);
+    assert_eq!(pos_overlap[1].rect.x, 10);
+    assert_eq!(pos_overlap[2].rect.x, 20);
 }
 
 

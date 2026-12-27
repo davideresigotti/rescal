@@ -55,21 +55,56 @@ fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
 ) -> Result<()> {
-    let tick_rate = Duration::from_millis(100);
+    use chrono::Timelike;
+
+    let mut needs_redraw = true;
+    let mut last_minute = chrono::Local::now().minute();
+    let mut had_status = app.status().is_some();
 
     while app.running {
         if let Ok(size) = terminal.size() {
             let timeline_h = size.height.saturating_sub(6);
             if timeline_h != app.visible_timeline_height {
                 app.set_visible_timeline_height(timeline_h);
+                needs_redraw = true;
             }
         }
 
-        terminal
-            .draw(|f| render_ui(f, app))
-            .map_err(|e| anyhow::anyhow!("Failed to render TUI frame: {}", e))?;
+        if needs_redraw {
+            terminal
+                .draw(|f| render_ui(f, app))
+                .map_err(|e| anyhow::anyhow!("Failed to render TUI frame: {}", e))?;
+            needs_redraw = false;
+            had_status = app.status().is_some();
+        }
 
-        handle_event(app, tick_rate)?;
+        let tick_rate = if app.is_syncing {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(250)
+        };
+
+        let prev_syncing = app.is_syncing;
+        let prev_spinner = app.sync_spinner_idx;
+        let got_event = handle_event(app, tick_rate)?;
+
+        if got_event
+            || app.is_syncing != prev_syncing
+            || app.sync_spinner_idx != prev_spinner
+        {
+            needs_redraw = true;
+        }
+
+        let has_status = app.status().is_some();
+        if has_status != had_status {
+            needs_redraw = true;
+        }
+
+        let cur_minute = chrono::Local::now().minute();
+        if cur_minute != last_minute {
+            last_minute = cur_minute;
+            needs_redraw = true;
+        }
     }
 
     Ok(())

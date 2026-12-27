@@ -10,28 +10,57 @@ pub struct ParsedEventInput {
 
 pub fn parse_duration(s: &str) -> Result<Duration> {
     let s = s.trim().to_lowercase();
-    if s.contains('h') && s.contains('m') {
-        let parts: Vec<&str> = s.split('h').collect();
-        if parts.len() == 2 {
-            let hours: i64 = parts[0].parse()?;
-            let m_str = parts[1].trim_end_matches('m');
-            let mins: i64 = if m_str.is_empty() { 0 } else { m_str.parse()? };
-            return Ok(Duration::hours(hours) + Duration::minutes(mins));
-        }
+    if s.is_empty() || s.starts_with('-') {
+        return Err(anyhow!("Invalid duration format: '{}'", s));
     }
-    if let Some(h_str) = s.strip_suffix('h') {
+
+    // Normalize common English duration units to compact h/m form.
+    let normalized = s
+        .replace("hours", "h")
+        .replace("hour", "h")
+        .replace("hrs", "h")
+        .replace("hr", "h")
+        .replace("minutes", "m")
+        .replace("minute", "m")
+        .replace("mins", "m")
+        .replace("min", "m")
+        .replace(' ', "");
+
+    let dur = if normalized.contains('h') && normalized.contains('m') {
+        let Some((h_str, rest)) = normalized.split_once('h') else {
+            return Err(anyhow!("Invalid duration format: '{}'", s));
+        };
         let hours: i64 = h_str.parse()?;
-        return Ok(Duration::hours(hours));
-    }
-    if let Some(m_str) = s.strip_suffix('m') {
+        let m_str = rest
+            .strip_suffix('m')
+            .ok_or_else(|| anyhow!("Invalid duration format: '{}'", s))?;
+        let mins: i64 = if m_str.is_empty() { 0 } else { m_str.parse()? };
+        if hours < 0 || mins < 0 {
+            return Err(anyhow!("Duration must be positive: '{}'", s));
+        }
+        Duration::hours(hours) + Duration::minutes(mins)
+    } else if let Some(h_str) = normalized.strip_suffix('h') {
+        let hours: i64 = h_str.parse()?;
+        if hours < 0 {
+            return Err(anyhow!("Duration must be positive: '{}'", s));
+        }
+        Duration::hours(hours)
+    } else if let Some(m_str) = normalized.strip_suffix('m') {
         let mins: i64 = m_str.parse()?;
-        return Ok(Duration::minutes(mins));
+        if mins < 0 {
+            return Err(anyhow!("Duration must be positive: '{}'", s));
+        }
+        Duration::minutes(mins)
+    } else if let Ok(m) = normalized.parse::<i64>() {
+        Duration::minutes(m)
+    } else {
+        return Err(anyhow!("Invalid duration format: '{}'", s));
+    };
+
+    if dur.num_seconds() <= 0 {
+        return Err(anyhow!("Duration must be positive: '{}'", s));
     }
-    // Default fallback to minutes if numeric
-    if let Ok(m) = s.parse::<i64>() {
-        return Ok(Duration::minutes(m));
-    }
-    Err(anyhow!("Invalid duration format: '{}'", s))
+    Ok(dur)
 }
 
 pub fn parse_date(s: &str, base_date: NaiveDate) -> Result<NaiveDate> {
@@ -96,6 +125,9 @@ pub fn parse_time(s: &str) -> Result<NaiveTime> {
                 .next()
                 .ok_or_else(|| anyhow!("Invalid time"))?
                 .parse()?;
+            if parts.next().is_some() {
+                return Err(anyhow!("Invalid time format: '{}'", s));
+            }
             (h, m)
         } else if let Ok(num) = raw.parse::<u32>() {
             if raw.len() == 3 || raw.len() == 4 {
@@ -374,8 +406,10 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
                 just_saw_date = false;
                 continue;
             }
-        } else if just_saw_date && parse_time_lenient(&token_lower).is_ok() {
-            event_time = parse_time_lenient(&token_lower).unwrap();
+        } else if just_saw_date
+            && let Ok(t) = parse_time_lenient(&token_lower)
+        {
+            event_time = t;
             i += 1;
             just_saw_date = false;
             continue;
@@ -385,13 +419,8 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
             just_saw_date = false;
             continue;
         } else if (token_lower == "for" || token_lower == "during") && i + 1 < tokens.len() {
-            // Check if next token is duration like "1h" or "2" "hours"
-            if let Ok(dur) = parse_duration(tokens[i + 1]) {
-                duration = dur;
-                i += 2;
-                just_saw_date = false;
-                continue;
-            } else if i + 2 < tokens.len() {
+            // Prefer "<num> <unit>" (e.g. "for 2 hours", "for 30 mins") over bare "<num>" (minutes).
+            if i + 2 < tokens.len() && is_duration_unit(tokens[i + 2]) {
                 let combined = format!("{}{}", tokens[i + 1], tokens[i + 2]);
                 if let Ok(dur) = parse_duration(&combined) {
                     duration = dur;
@@ -399,6 +428,12 @@ pub fn parse_natural_event(text: &str, base_date: NaiveDate) -> Result<ParsedEve
                     just_saw_date = false;
                     continue;
                 }
+            }
+            if let Ok(dur) = parse_duration(tokens[i + 1]) {
+                duration = dur;
+                i += 2;
+                just_saw_date = false;
+                continue;
             }
         }
 
@@ -483,6 +518,13 @@ fn is_clearly_time(s: &str) -> bool {
         return h <= 23 && m < 60;
     }
     false
+}
+
+fn is_duration_unit(s: &str) -> bool {
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "h" | "hr" | "hrs" | "hour" | "hours" | "m" | "min" | "mins" | "minute" | "minutes"
+    )
 }
 
 fn is_clearly_time_range(s: &str) -> bool {

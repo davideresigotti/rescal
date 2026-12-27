@@ -281,30 +281,33 @@ EXAMPLES:
 }
 
 fn ensure_initial_sync(store: &mut Store) -> Result<()> {
+    // Fast in-memory check first: avoid touching the filesystem when every remote calendar has events.
+    let empty_remote_cals: Vec<_> = store
+        .config
+        .calendars
+        .iter()
+        .filter(|cal| cal.calendar_type != rescal::config::CalendarType::Local)
+        .filter(|cal| !store.index.has_events_for_calendar(&cal.id))
+        .collect();
+
+    if empty_remote_cals.is_empty() {
+        return Ok(());
+    }
+
     if let Ok(cal_dir) = Config::calendars_dir() {
         let data_dir = cal_dir.parent().map(|p| p.to_path_buf());
         let has_google_tokens = data_dir
             .as_ref()
-            .map(|p| p.join("google_tokens.json").exists())
-            .unwrap_or(false);
+            .is_some_and(|p| p.join("google_tokens.json").exists());
         let has_caldav_creds = data_dir
             .as_ref()
-            .map(|p| p.join("caldav_credentials.json").exists())
-            .unwrap_or(false);
+            .is_some_and(|p| p.join("caldav_credentials.json").exists());
 
-        let needs_sync = store.config.calendars.iter().any(|cal| {
-            let dir = cal_dir.join(&cal.id);
-            let is_empty = !dir.exists()
-                || std::fs::read_dir(&dir)
-                    .map(|mut it| it.next().is_none())
-                    .unwrap_or(true);
-            if !is_empty {
-                return false;
-            }
-            match cal.calendar_type {
-                rescal::config::CalendarType::Local => false,
-                rescal::config::CalendarType::Google => has_google_tokens,
-                rescal::config::CalendarType::Caldav => has_caldav_creds,
+        let needs_sync = empty_remote_cals.iter().any(|cal| match cal.calendar_type {
+            rescal::config::CalendarType::Local => false,
+            rescal::config::CalendarType::Google => has_google_tokens,
+            rescal::config::CalendarType::Caldav => {
+                has_caldav_creds && !rescal::sync::caldav::has_synced_calendar(&cal.id)
             }
         });
 

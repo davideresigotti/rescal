@@ -166,7 +166,7 @@ impl Config {
                 .with_context(|| format!("Failed to read config from {:?}", path))?;
             let config: Config = toml::from_str(&content)
                 .with_context(|| format!("Failed to parse TOML configuration from {:?}", path))?;
-            config.ensure_dirs()?;
+            config.ensure_missing_dirs()?;
             Ok(config)
         } else {
             let config = Config::default();
@@ -190,9 +190,17 @@ impl Config {
         Ok(())
     }
 
+    /// Returns the root directory containing calendar subdirectories.
+    pub fn calendars_root(&self) -> Result<PathBuf> {
+        match &self.custom_data_dir {
+            Some(dir) => Ok(dir.clone()),
+            None => Self::calendars_dir(),
+        }
+    }
+
     /// Ensure required data and state directories exist.
     pub fn ensure_dirs(&self) -> Result<()> {
-        let cal_dir = Self::calendars_dir()?;
+        let cal_dir = self.calendars_root()?;
         fs::create_dir_all(&cal_dir)
             .with_context(|| format!("Failed to create calendar directory {:?}", cal_dir))?;
 
@@ -202,24 +210,55 @@ impl Config {
                 .with_context(|| format!("Failed to create directory for calendar {:?}", dir))?;
         }
 
-        let state_dir = Self::state_dir()?;
-        fs::create_dir_all(&state_dir)
-            .with_context(|| format!("Failed to create state directory {:?}", state_dir))?;
+        if self.custom_data_dir.is_none() {
+            let state_dir = Self::state_dir()?;
+            fs::create_dir_all(&state_dir)
+                .with_context(|| format!("Failed to create state directory {:?}", state_dir))?;
 
-        let cache_dir = Self::cache_dir()?;
-        fs::create_dir_all(&cache_dir)
-            .with_context(|| format!("Failed to create cache directory {:?}", cache_dir))?;
+            let cache_dir = Self::cache_dir()?;
+            fs::create_dir_all(&cache_dir)
+                .with_context(|| format!("Failed to create cache directory {:?}", cache_dir))?;
+        }
+
+        Ok(())
+    }
+
+    /// Only invoke `create_dir_all` for directories that do not already exist.
+    fn ensure_missing_dirs(&self) -> Result<()> {
+        let cal_dir = self.calendars_root()?;
+        if !cal_dir.exists() {
+            fs::create_dir_all(&cal_dir)
+                .with_context(|| format!("Failed to create calendar directory {:?}", cal_dir))?;
+        }
+
+        for cal in &self.calendars {
+            let dir = cal_dir.join(&cal.id);
+            if !dir.exists() {
+                fs::create_dir_all(&dir)
+                    .with_context(|| format!("Failed to create directory for calendar {:?}", dir))?;
+            }
+        }
+
+        if self.custom_data_dir.is_none() {
+            let state_dir = Self::state_dir()?;
+            if !state_dir.exists() {
+                fs::create_dir_all(&state_dir)
+                    .with_context(|| format!("Failed to create state directory {:?}", state_dir))?;
+            }
+
+            let cache_dir = Self::cache_dir()?;
+            if !cache_dir.exists() {
+                fs::create_dir_all(&cache_dir)
+                    .with_context(|| format!("Failed to create cache directory {:?}", cache_dir))?;
+            }
+        }
 
         Ok(())
     }
 
     /// Get directory for a specific calendar ID
     pub fn calendar_dir(&self, calendar_id: &str) -> Result<PathBuf> {
-        let root = match &self.custom_data_dir {
-            Some(dir) => dir.clone(),
-            None => Self::calendars_dir()?,
-        };
-        Ok(root.join(calendar_id))
+        Ok(self.calendars_root()?.join(calendar_id))
     }
 
     /// Automatically register discovered Google calendars in config, assigning colors and slugs.

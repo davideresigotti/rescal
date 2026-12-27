@@ -44,6 +44,11 @@ pub fn is_reserved_flag(candidate: &str) -> bool {
             | "from"
             | "to"
             | "client-id"
+            | "caldav"
+            | "username"
+            | "password-stdin"
+            | "ca-cert"
+            | "sync"
     )
 }
 
@@ -221,6 +226,10 @@ impl CliRunner {
         let start = from_date.unwrap_or(today);
         let end = to_date.unwrap_or(start);
 
+        if start > end {
+            anyhow::bail!("Invalid date range: --from ({}) is after --to ({})", start, end);
+        }
+
         let mut cur = start;
         while cur <= end {
             let events = store.index.events_for_date(cur);
@@ -231,38 +240,40 @@ impl CliRunner {
     }
 
     pub fn search(store: &Store, query: &str) -> Result<()> {
-        let q_lower = query.to_lowercase();
-        let matches: Vec<&Event> = store
-            .index
-            .all_events()
-            .into_iter()
-            .filter(|e| {
-                e.summary.to_lowercase().contains(&q_lower)
-                    || e.location
-                        .as_ref()
-                        .map(|l| l.to_lowercase().contains(&q_lower))
-                        .unwrap_or(false)
-                    || e.description
-                        .as_ref()
-                        .map(|d| d.to_lowercase().contains(&q_lower))
-                        .unwrap_or(false)
-            })
-            .collect();
+        let matches = store.index.search(query);
         StdoutPrinter::print_search_results(query, &matches)?;
         Ok(())
     }
 
     pub fn delete_by_uid(store: &mut Store, uid: &str, cal_opt: Option<&str>) -> Result<()> {
-        let cal_id = if let Some(c) = cal_opt {
-            c.to_string()
-        } else if let Some(ev) = store.index.get(uid) {
-            ev.calendar_id.clone()
-        } else {
-            store.config.default_calendar.clone()
+        let (target_uid, target_cal) = match store.index.find_by_uid_or_prefix(uid) {
+            crate::store::UidLookup::Exact(ev) | crate::store::UidLookup::UniquePrefix(ev) => (
+                ev.uid.clone(),
+                cal_opt
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| ev.calendar_id.clone()),
+            ),
+            crate::store::UidLookup::Ambiguous(matches) => {
+                println!(
+                    "Ambiguous UID prefix '{}': matches {} events. Provide a longer prefix:",
+                    uid,
+                    matches.len()
+                );
+                for ev in matches.iter().take(5) {
+                    println!("  {}  \"{}\"", ev.uid, ev.summary);
+                }
+                return Ok(());
+            }
+            crate::store::UidLookup::NotFound => (
+                uid.to_string(),
+                cal_opt
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| store.config.default_calendar.clone()),
+            ),
         };
 
-        if let Some(ev) = store.delete_event(uid, &cal_id)? {
-            println!("Deleted event: \"{}\" [UID: {}]", ev.summary, uid);
+        if let Some(ev) = store.delete_event(&target_uid, &target_cal)? {
+            println!("Deleted event: \"{}\" [UID: {}]", ev.summary, target_uid);
         } else {
             println!("No event found with UID: {}", uid);
         }
@@ -276,16 +287,25 @@ impl CliRunner {
         target_time_str: Option<String>,
         target_cal: Option<&str>,
     ) -> Result<()> {
-        let matching = store
-            .index
-            .all_events()
-            .into_iter()
-            .find(|e| e.uid == uid_query || e.uid.starts_with(uid_query))
-            .cloned();
-
-        let Some(existing) = matching else {
-            println!("No event found with UID matching: {}", uid_query);
-            return Ok(());
+        let existing = match store.index.find_by_uid_or_prefix(uid_query) {
+            crate::store::UidLookup::Exact(ev) | crate::store::UidLookup::UniquePrefix(ev) => {
+                ev.clone()
+            }
+            crate::store::UidLookup::Ambiguous(matches) => {
+                println!(
+                    "Ambiguous UID prefix '{}': matches {} events. Provide a longer prefix:",
+                    uid_query,
+                    matches.len()
+                );
+                for ev in matches.iter().take(5) {
+                    println!("  {}  \"{}\"", ev.uid, ev.summary);
+                }
+                return Ok(());
+            }
+            crate::store::UidLookup::NotFound => {
+                println!("No event found with UID matching: {}", uid_query);
+                return Ok(());
+            }
         };
 
         let today = Local::now().date_naive();

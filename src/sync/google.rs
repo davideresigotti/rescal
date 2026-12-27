@@ -235,7 +235,10 @@ pub struct GoogleTokens {
 
 /// Loads saved Google OAuth tokens from $XDG_DATA_HOME/rescal/google_tokens.json if present
 pub fn load_google_tokens() -> Result<GoogleTokens> {
-    let data_dir = crate::config::Config::calendars_dir()?.parent().unwrap().to_path_buf();
+    let cal_dir = crate::config::Config::calendars_dir()?;
+    let data_dir = cal_dir
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Could not resolve rescal data directory"))?;
     let token_path = data_dir.join("google_tokens.json");
     if !token_path.exists() {
         bail!("Google tokens file does not exist at {}", token_path.display());
@@ -297,20 +300,48 @@ pub fn exchange_code_for_tokens(
 
 /// Securely saves Google OAuth tokens into $XDG_DATA_HOME/rescal/google_tokens.json (mode 0600)
 pub fn save_google_tokens(tokens: &GoogleTokens) -> Result<std::path::PathBuf> {
-    let data_dir = crate::config::Config::calendars_dir()?.parent().unwrap().to_path_buf();
+    let cal_dir = crate::config::Config::calendars_dir()?;
+    let data_dir = cal_dir
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Could not resolve rescal data directory"))?;
+    std::fs::create_dir_all(data_dir)?;
     let token_path = data_dir.join("google_tokens.json");
+    let tmp_path = data_dir.join(format!("google_tokens.json.tmp.{}", std::process::id()));
 
     let json = serde_json::to_string_pretty(tokens)?;
-    std::fs::write(&token_path, json)?;
+    write_secret_file(&tmp_path, json.as_bytes())?;
+    std::fs::rename(&tmp_path, &token_path)?;
 
+    Ok(token_path)
+}
+
+fn write_secret_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o600);
-        let _ = std::fs::set_permissions(&token_path, perms);
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    Ok(())
+}
 
-    Ok(token_path)
+fn format_local_rfc3339(dt: chrono::NaiveDateTime) -> String {
+    use chrono::TimeZone;
+    let offset = match chrono::Local.from_local_datetime(&dt) {
+        chrono::LocalResult::Single(local_dt) => *local_dt.offset(),
+        chrono::LocalResult::Ambiguous(earliest, _) => *earliest.offset(),
+        chrono::LocalResult::None => *chrono::Local::now().offset(),
+    };
+    format!("{}{}", dt.format("%Y-%m-%dT%H:%M:%S"), offset)
 }
 
 /// Refreshes the Google OAuth access token using the saved refresh token
@@ -485,7 +516,6 @@ pub fn create_remote_event(
     event: &crate::store::ics::Event,
 ) -> Result<(String, chrono::DateTime<chrono::Utc>)> {
     let mut tokens = load_google_tokens()?;
-    let offset = chrono::Local::now().offset().to_string();
 
     #[derive(serde::Serialize)]
     struct EventDateTimeReq {
@@ -521,11 +551,11 @@ pub fn create_remote_event(
     } else {
         (
             EventDateTimeReq {
-                date_time: Some(format!("{}{}", event.start.format("%Y-%m-%dT%H:%M:%S"), offset)),
+                date_time: Some(format_local_rfc3339(event.start)),
                 date: None,
             },
             EventDateTimeReq {
-                date_time: Some(format!("{}{}", event.end.format("%Y-%m-%dT%H:%M:%S"), offset)),
+                date_time: Some(format_local_rfc3339(event.end)),
                 date: None,
             },
         )
@@ -600,7 +630,6 @@ pub fn update_remote_event(
     event: &crate::store::ics::Event,
 ) -> Result<chrono::DateTime<chrono::Utc>> {
     let mut tokens = load_google_tokens()?;
-    let offset = chrono::Local::now().offset().to_string();
 
     #[derive(serde::Serialize)]
     struct EventDateTimeReq {
@@ -636,11 +665,11 @@ pub fn update_remote_event(
     } else {
         (
             EventDateTimeReq {
-                date_time: Some(format!("{}{}", event.start.format("%Y-%m-%dT%H:%M:%S"), offset)),
+                date_time: Some(format_local_rfc3339(event.start)),
                 date: None,
             },
             EventDateTimeReq {
-                date_time: Some(format!("{}{}", event.end.format("%Y-%m-%dT%H:%M:%S"), offset)),
+                date_time: Some(format_local_rfc3339(event.end)),
                 date: None,
             },
         )
@@ -818,6 +847,15 @@ impl GoogleCalendarClient {
     /// Performs true two-way synchronization with last-modified conflict resolution.
     /// Returns the number of events synchronized (pulled, pushed, or updated).
     pub fn sync(&self, remote_cal_id: &str, read_only: bool) -> Result<usize> {
+        self.sync_with_verbosity(remote_cal_id, read_only, true)
+    }
+
+    pub fn sync_with_verbosity(
+        &self,
+        remote_cal_id: &str,
+        read_only: bool,
+        verbose: bool,
+    ) -> Result<usize> {
         if self.calendar_id.is_empty() {
             bail!("Google calendar ID cannot be empty");
         }
@@ -927,8 +965,9 @@ impl GoogleCalendarClient {
                         }
                     }
 
-                    if let Some(key) = matched_key {
-                        let local_ev = local_events.remove(&key).unwrap();
+                    if let Some(key) = matched_key
+                        && let Some(local_ev) = local_events.remove(&key)
+                    {
 
                         if is_cancelled {
                             let should_delete = match (local_ev.last_modified, remote_updated) {
@@ -997,7 +1036,9 @@ impl GoogleCalendarClient {
                                         total_synced += 1;
                                     }
                                     Err(e) => {
-                                        eprintln!("Warning: Failed to update event on Google: {}", e);
+                                        if verbose {
+                                            eprintln!("Warning: Failed to update event on Google: {}", e);
+                                        }
                                     }
                                 }
                             } else {
@@ -1068,7 +1109,9 @@ impl GoogleCalendarClient {
                             total_synced += 1;
                         }
                         Err(e) => {
-                            eprintln!("Warning: Failed to push local event '{}' to Google: {}", local_ev.summary, e);
+                            if verbose {
+                                eprintln!("Warning: Failed to push local event '{}' to Google: {}", local_ev.summary, e);
+                            }
                         }
                     }
                 }
