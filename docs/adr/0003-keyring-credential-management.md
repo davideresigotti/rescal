@@ -1,7 +1,10 @@
 # ADR 0003: Keyring & Secret Service Credential Management
 
 ## Status
-Accepted
+Partially superseded: the "no secrets in `config.toml`" rule stands, but credentials are
+stored in `0600` files under `$XDG_DATA_HOME/rescal/` (ADR 0005, ADR 0006) because a D-Bus
+secret service is often unavailable on headless and minimal setups. Optional keyring
+support is tracked in TASKS.md.
 
 ## Context
 Remote calendar synchronization with remote providers (e.g. Google Calendar) requires storing sensitive authentication tokens, refresh tokens, or OAuth credentials. Storing credentials as plaintext inside `config.toml` is a severe security vulnerability.

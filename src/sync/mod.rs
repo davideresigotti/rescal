@@ -1,133 +1,233 @@
+//! Remote synchronization (AGENTS.md §3.8).
+//!
+//! - [`engine`]: provider-agnostic reconciliation against per-calendar state.
+//! - [`google`] + [`oauth`]: Google Calendar API and browser login.
+//! - [`caldav`]: self-hosted CalDAV servers.
+//! - [`secrets`]: `0600` credential files; [`state`]: sync state and lock.
+//!
+//! Everything here is blocking and meant to run either in a headless command
+//! or on a TUI worker thread — never on the render loop.
+
 pub mod caldav;
+pub mod engine;
 pub mod google;
+pub mod http;
+pub mod oauth;
+pub mod secrets;
+pub mod state;
 
-pub use caldav::CaldavClient;
-pub use google::GoogleCalendarClient;
+pub use engine::Outcome;
 
-use crate::config::{CalendarConfig, CalendarType, Config};
-use anyhow::Result;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::config::{CalendarConfig, CalendarKind, Config};
+use crate::error::{CalendarError, Provider};
+use crate::paths::Paths;
+use anyhow::{Result, bail};
+use http::Http;
+use state::SyncLock;
 
-pub struct SyncEngine;
+/// Result of syncing one calendar.
+#[derive(Debug, Clone)]
+pub struct CalendarReport {
+    pub calendar_id: String,
+    pub name: String,
+    pub result: Result<Outcome, String>,
+}
 
-impl SyncEngine {
-    pub fn sync_all(config: &mut Config) -> Result<usize> {
-        Self::sync_all_impl(config, true)
+fn report(cal: &CalendarConfig, result: Result<Outcome>) -> CalendarReport {
+    CalendarReport {
+        calendar_id: cal.id.clone(),
+        name: cal.name.clone(),
+        result: result.map_err(|e| format!("{:#}", e)),
     }
+}
 
-    /// Synchronizes all configured remote calendars without printing to stdout/stderr.
-    /// Intended for background TUI sync threads.
-    pub fn sync_all_quiet(config: &mut Config) -> Result<usize> {
-        Self::sync_all_impl(config, false)
-    }
+fn is_auth_error(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<CalendarError>(),
+        Some(CalendarError::AuthExpired(_) | CalendarError::NotLoggedIn(_))
+    )
+}
 
-    fn sync_all_impl(config: &mut Config, verbose: bool) -> Result<usize> {
-        let has_google = config
+fn calendars_of(config: &Config, kind: CalendarKind, account: Option<&str>) -> Vec<CalendarConfig> {
+    config
+        .calendars
+        .iter()
+        .filter(|c| {
+            c.kind == kind && (kind != CalendarKind::Caldav || c.account.as_deref() == account)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Syncs every remote calendar. Calendar lists are refreshed from each
+/// provider first, so calendars created on the server appear automatically.
+/// `on_report` is called as each calendar finishes.
+pub fn sync_all(
+    paths: &Paths,
+    mut on_report: impl FnMut(&CalendarReport),
+) -> Result<Vec<CalendarReport>> {
+    let _lock = SyncLock::acquire(paths)?;
+    let mut config = Config::load(paths)?;
+    let original = config.clone();
+    let http = Http::new();
+    let mut reports = Vec::new();
+    let mut emit = |r: CalendarReport, reports: &mut Vec<CalendarReport>| {
+        on_report(&r);
+        reports.push(r);
+    };
+
+    // Google
+    let has_google = secrets::has_google(paths)
+        || config
             .calendars
             .iter()
-            .any(|c| c.calendar_type == CalendarType::Google);
-
-        if has_google
-            && let Ok(google_cals) = google::fetch_calendar_list()
-        {
-            config.ensure_google_calendars(&google_cals);
-        }
-
-        let remote_cals: Vec<&CalendarConfig> = config
-            .calendars
-            .iter()
-            .filter(|c| c.calendar_type != CalendarType::Local)
-            .collect();
-
-        let total = if remote_cals.is_empty() {
-            0
-        } else if remote_cals.len() == 1 {
-            Self::sync_calendar_impl(remote_cals[0], verbose)?
-        } else {
-            let workers = remote_cals.len().min(4);
-            let next_idx = AtomicUsize::new(0);
-            let results: Vec<Result<usize>> = std::thread::scope(|s| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|_| {
-                        let next_idx = &next_idx;
-                        let remote_cals = &remote_cals;
-                        s.spawn(move || {
-                            let mut sum = 0usize;
-                            loop {
-                                let i = next_idx.fetch_add(1, Ordering::Relaxed);
-                                if i >= remote_cals.len() {
-                                    break;
-                                }
-                                sum += Self::sync_calendar_impl(remote_cals[i], verbose)?;
-                            }
-                            Ok(sum)
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Sync worker panicked")))
-                    })
-                    .collect()
-            });
-
-            let mut sum = 0usize;
-            let mut first_err: Option<anyhow::Error> = None;
-            for res in results {
-                match res {
-                    Ok(c) => sum += c,
-                    Err(e) => {
-                        if first_err.is_none() {
-                            first_err = Some(e);
+            .any(|c| c.kind == CalendarKind::Google);
+    if has_google {
+        match oauth::GoogleAuth::load(paths, &mut config, http.clone()) {
+            Ok(mut auth) => {
+                let mut api = google::GoogleApi::new(&http, &mut auth);
+                let listed = api.calendar_list();
+                if listed.is_ok() {
+                    api.flush_legacy_deletions(paths).ok();
+                }
+                match listed {
+                    Ok(found) => {
+                        config.merge_discovered(CalendarKind::Google, None, &found);
+                    }
+                    Err(e) if is_auth_error(&e) => {
+                        for cal in calendars_of(&config, CalendarKind::Google, None) {
+                            emit(report(&cal, Err(anyhow::anyhow!("{:#}", e))), &mut reports);
                         }
+                    }
+                    Err(_) => {} // Keep the configured list; per-calendar errors are reported below.
+                }
+                if reports.is_empty() {
+                    config.ensure_calendar_dirs(paths)?;
+                    let mut fatal: Option<String> = None;
+                    for cal in calendars_of(&config, CalendarKind::Google, None) {
+                        let result = match &fatal {
+                            Some(msg) => Err(anyhow::anyhow!("{}", msg)),
+                            None => {
+                                let api = google::GoogleApi::new(&http, &mut auth);
+                                let mut remote = google::GoogleCalendar::new(
+                                    api,
+                                    cal.url.as_deref().unwrap_or("primary"),
+                                );
+                                engine::reconcile(paths, &cal, &mut remote)
+                            }
+                        };
+                        if let Err(e) = &result
+                            && is_auth_error(e)
+                        {
+                            fatal = Some(format!("{:#}", e));
+                        }
+                        emit(report(&cal, result), &mut reports);
                     }
                 }
             }
-            if let Some(err) = first_err {
-                crate::store::cache::invalidate_default_cache();
-                return Err(err);
-            }
-            sum
-        };
-
-        crate::store::cache::invalidate_default_cache();
-        Ok(total)
-    }
-
-    pub fn sync_calendar(cal: &CalendarConfig) -> Result<usize> {
-        let count = Self::sync_calendar_impl(cal, true)?;
-        crate::store::cache::invalidate_default_cache();
-        Ok(count)
-    }
-
-    fn sync_calendar_impl(cal: &CalendarConfig, verbose: bool) -> Result<usize> {
-        match cal.calendar_type {
-            CalendarType::Local => Ok(0),
-            CalendarType::Google => {
-                let client = GoogleCalendarClient::new(cal.id.clone(), cal.auth_service.clone());
-                let remote_cal_id = cal.url.as_deref().unwrap_or("primary");
-                let count = client.sync_with_verbosity(remote_cal_id, cal.read_only, verbose)?;
-                if verbose {
-                    println!(
-                        "  [✓] Calendar '{}' ({}): synchronized {} events.",
-                        cal.name, cal.id, count
-                    );
+            Err(e) => {
+                for cal in calendars_of(&config, CalendarKind::Google, None) {
+                    emit(report(&cal, Err(anyhow::anyhow!("{:#}", e))), &mut reports);
                 }
-                Ok(count)
-            }
-            CalendarType::Caldav => {
-                let client = CaldavClient::from_config(cal)?;
-                let count = client.sync_with_verbosity(cal.read_only, verbose)?;
-                if verbose {
-                    println!(
-                        "  [✓] Calendar '{}' ({}): synchronized {} events.",
-                        cal.name, cal.id, count
-                    );
-                }
-                Ok(count)
             }
         }
     }
+
+    // CalDAV
+    for account in config.caldav_accounts.clone() {
+        let client = match caldav::client_for(paths, http.clone(), &account) {
+            Ok(c) => c,
+            Err(e) => {
+                for cal in calendars_of(&config, CalendarKind::Caldav, Some(&account.id)) {
+                    emit(report(&cal, Err(anyhow::anyhow!("{:#}", e))), &mut reports);
+                }
+                continue;
+            }
+        };
+        if let Ok(found) = caldav::discover(&client, &account.url) {
+            config.merge_discovered(CalendarKind::Caldav, Some(&account.id), &found);
+            config.ensure_calendar_dirs(paths)?;
+        }
+        let mut fatal: Option<String> = None;
+        for cal in calendars_of(&config, CalendarKind::Caldav, Some(&account.id)) {
+            let result = match (&fatal, cal.url.as_deref()) {
+                (Some(msg), _) => Err(anyhow::anyhow!("{}", msg)),
+                (None, None) => Err(anyhow::anyhow!("calendar has no CalDAV URL in config.toml")),
+                (None, Some(url)) => {
+                    engine::reconcile(paths, &cal, &mut caldav::CaldavCalendar::new(&client, url))
+                }
+            };
+            if let Err(e) = &result
+                && is_auth_error(e)
+            {
+                fatal = Some(format!("{:#}", e));
+            }
+            emit(report(&cal, result), &mut reports);
+        }
+    }
+    for cal in config.calendars.iter().filter(|c| {
+        c.kind == CalendarKind::Caldav
+            && c.account
+                .as_deref()
+                .is_none_or(|a| config.caldav_account(a).is_none())
+    }) {
+        emit(
+            report(
+                cal,
+                Err(anyhow::anyhow!(
+                    "no CalDAV account '{}' in config.toml",
+                    cal.account.as_deref().unwrap_or("?")
+                )),
+            ),
+            &mut reports,
+        );
+    }
+
+    if config != original {
+        config.save(paths)?;
+    }
+    Ok(reports)
+}
+
+/// Uploads pending local changes of one calendar without a full listing.
+/// Returns `Ok(None)` for local calendars.
+pub fn push_calendar(paths: &Paths, calendar_id: &str) -> Result<Option<Outcome>> {
+    let mut config = Config::load(paths)?;
+    let Some(cal) = config.calendar(calendar_id).cloned() else {
+        bail!("Unknown calendar '{}'", calendar_id);
+    };
+    if !cal.is_remote() {
+        return Ok(None);
+    }
+    let _lock = SyncLock::acquire(paths)?;
+    let http = Http::new();
+    let outcome = match cal.kind {
+        CalendarKind::Local => return Ok(None),
+        CalendarKind::Google => {
+            let mut auth = oauth::GoogleAuth::load(paths, &mut config, http.clone())?;
+            let api = google::GoogleApi::new(&http, &mut auth);
+            let mut remote =
+                google::GoogleCalendar::new(api, cal.url.as_deref().unwrap_or("primary"));
+            engine::push_local(paths, &cal, &mut remote)?
+        }
+        CalendarKind::Caldav => {
+            let account = cal
+                .account
+                .as_deref()
+                .and_then(|a| config.caldav_account(a))
+                .ok_or(CalendarError::NotLoggedIn(Provider::Caldav))?;
+            let url = cal
+                .url
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("calendar has no CalDAV URL"))?;
+            let client = caldav::client_for(paths, http, account)?;
+            engine::push_local(paths, &cal, &mut caldav::CaldavCalendar::new(&client, url))?
+        }
+    };
+    Ok(Some(outcome))
+}
+
+/// True if any remote provider has stored credentials.
+pub fn has_credentials(paths: &Paths) -> bool {
+    secrets::has_google(paths) || secrets::load_caldav(paths).is_ok_and(|c| !c.accounts.is_empty())
 }

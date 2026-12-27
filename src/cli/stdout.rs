@@ -1,129 +1,182 @@
-use crate::store::ics::Event;
-use chrono::NaiveDate;
+//! Plain-text formatting for headless commands. Everything is written to a
+//! caller-provided writer so the formats are unit-testable.
+
+use crate::config::{CalendarConfig, CalendarKind};
+use crate::store::{Event, Occurrence};
+use chrono::{Duration, NaiveDate};
 use std::io::{self, Write};
 
-pub struct StdoutPrinter;
+/// `  HH:MM - HH:MM │ Title [Location]` — one line, whatever the input contains.
+pub fn format_occurrence(occ: &Occurrence) -> String {
+    let time = if occ.event.all_day {
+        "ALL DAY      ".to_string()
+    } else {
+        occ.time_range()
+    };
+    let location = occ
+        .event
+        .clean_location()
+        .map(|l| format!(" [{}]", l))
+        .unwrap_or_default();
+    format!("  {} │ {}{}", time, occ.event.clean_summary(), location)
+}
 
-impl StdoutPrinter {
-    pub fn print_day(date: NaiveDate, events: &[&Event]) -> io::Result<()> {
-        let stdout = io::stdout();
-        let mut handle = stdout.lock();
-
-        let day_str = date.format("%A, %d %B %Y").to_string();
-        writeln!(handle, "📅 {}", day_str)?;
-        writeln!(handle, "{}", "─".repeat(50))?;
-
-        if events.is_empty() {
-            writeln!(handle, "  No events scheduled.")?;
-        } else {
-            for ev in events {
-                writeln!(handle, "{}", Self::format_day_event(ev))?;
-            }
-        }
-        writeln!(handle)?;
-        Ok(())
+pub fn print_day(
+    out: &mut impl Write,
+    date: NaiveDate,
+    occurrences: &[Occurrence],
+) -> io::Result<()> {
+    writeln!(out, "📅 {}", date.format("%A, %d %B %Y"))?;
+    writeln!(out, "{}", "─".repeat(50))?;
+    if occurrences.is_empty() {
+        writeln!(out, "  No events scheduled.")?;
     }
+    for occ in occurrences {
+        writeln!(out, "{}", format_occurrence(occ))?;
+    }
+    writeln!(out)
+}
 
-    pub fn format_day_event(ev: &Event) -> String {
-        let time_str = if ev.all_day {
-            "ALL DAY    ".to_string()
+pub fn print_week(
+    out: &mut impl Write,
+    monday: NaiveDate,
+    days: &[(NaiveDate, Vec<Occurrence>)],
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "🗓️  Week {} ({} to {})",
+        monday.format("%V"),
+        monday.format("%d %b"),
+        (monday + Duration::days(6)).format("%d %b %Y")
+    )?;
+    writeln!(out, "{}", "═".repeat(60))?;
+    for (date, occurrences) in days {
+        let label = date.format("%a %d %b").to_string();
+        if occurrences.is_empty() {
+            writeln!(out, "{:<12} │ (no events)", label)?;
+        }
+        for (i, occ) in occurrences.iter().enumerate() {
+            let prefix = if i == 0 { label.as_str() } else { "" };
+            let time = if occ.event.all_day {
+                "All day    ".to_string()
+            } else {
+                format!("{}-{}", occ.start.format("%H:%M"), occ.end.format("%H:%M"))
+            };
+            let location = occ
+                .event
+                .clean_location()
+                .map(|l| format!(" ({})", l))
+                .unwrap_or_default();
+            writeln!(
+                out,
+                "{:<12} │ {} {}{}",
+                prefix,
+                time,
+                occ.event.clean_summary(),
+                location
+            )?;
+        }
+    }
+    writeln!(out)
+}
+
+pub fn print_search(out: &mut impl Write, query: &str, events: &[&Event]) -> io::Result<()> {
+    writeln!(out, "🔍 Search results for: \"{}\"", query)?;
+    writeln!(out, "{}", "─".repeat(60))?;
+    if events.is_empty() {
+        writeln!(out, "  No matching events found.")?;
+    }
+    for ev in events {
+        let time = if ev.all_day {
+            "ALL DAY".to_string()
         } else {
-            format!(
-                "{} - {}",
-                ev.start.format("%H:%M"),
-                ev.end.format("%H:%M")
-            )
+            format!("{}-{}", ev.start.format("%H:%M"), ev.end.format("%H:%M"))
         };
-
-        let summary_clean = ev.clean_summary();
-        let loc_str = ev
+        let location = ev
             .clean_location()
             .map(|l| format!(" [{}]", l))
             .unwrap_or_default();
-
-        format!("  {} │ {}{}", time_str, summary_clean, loc_str)
-    }
-
-    pub fn print_week(
-        start_date: NaiveDate,
-        events_by_day: &[(NaiveDate, Vec<&Event>)],
-    ) -> io::Result<()> {
-        let stdout = io::stdout();
-        let mut handle = stdout.lock();
-
-        let end_date = start_date + chrono::Duration::days(6);
         writeln!(
-            handle,
-            "🗓️  Week {} ({} to {})",
-            start_date.format("%V"),
-            start_date.format("%d %b"),
-            end_date.format("%d %b %Y")
+            out,
+            "  {}  {:<11} │ {:<25} │ {} │ UID: {}{}",
+            ev.start.format("%Y-%m-%d"),
+            time,
+            ev.clean_summary(),
+            ev.calendar_id,
+            ev.uid,
+            location
         )?;
-        writeln!(handle, "{}", "═".repeat(60))?;
+    }
+    writeln!(out)
+}
 
-        for (date, events) in events_by_day {
-            let day_name = date.format("%a %d %b").to_string();
-            if events.is_empty() {
-                writeln!(handle, "{:<12} │ (no events)", day_name)?;
+pub fn print_calendars(
+    out: &mut impl Write,
+    calendars: &[CalendarConfig],
+    default_id: &str,
+    counts: impl Fn(&str) -> usize,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "{:<2}{:<22} {:<24} {:<8} {:>7}  ACCESS",
+        "", "ID", "NAME", "TYPE", "EVENTS"
+    )?;
+    for cal in calendars {
+        let kind = match cal.kind {
+            CalendarKind::Local => "local",
+            CalendarKind::Google => "google",
+            CalendarKind::Caldav => "caldav",
+        };
+        writeln!(
+            out,
+            "{:<2}{:<22} {:<24} {:<8} {:>7}  {}",
+            if cal.id == default_id { "*" } else { "" },
+            cal.id,
+            crate::store::event::single_line(&cal.name),
+            kind,
+            counts(&cal.id),
+            if cal.read_only {
+                "read-only"
             } else {
-                for (i, ev) in events.iter().enumerate() {
-                    let prefix = if i == 0 {
-                        format!("{:<12} │", day_name)
-                    } else {
-                        format!("{:<12} │", "")
-                    };
-
-                    let time_str = if ev.all_day {
-                        "All Day    ".to_string()
-                    } else {
-                        format!("{}-{}", ev.start.format("%H:%M"), ev.end.format("%H:%M"))
-                    };
-
-                    let summary_clean = ev.clean_summary();
-                    let loc_str = ev
-                        .clean_location()
-                        .map(|l| format!(" ({})", l))
-                        .unwrap_or_default();
-
-                    writeln!(handle, "{} {} {}{}", prefix, time_str, summary_clean, loc_str)?;
-                }
+                "read-write"
             }
-        }
-        writeln!(handle)?;
-        Ok(())
+        )?;
+    }
+    writeln!(out, "\n* default calendar")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDateTime;
+
+    #[test]
+    fn multiline_fields_render_on_one_row() {
+        let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
+        let mut ev = Event::new(
+            "default",
+            "Calisthenics\nSession",
+            at("2026-09-07 17:40"),
+            at("2026-09-07 19:10"),
+        );
+        ev.location = Some("123 Example Street\nSuite 4B, City, Country".into());
+        let occ = Occurrence {
+            event: &ev,
+            start: ev.start,
+            end: ev.end,
+        };
+        assert_eq!(
+            format_occurrence(&occ),
+            "  17:40 - 19:10 │ Calisthenics Session [123 Example Street, Suite 4B, City, Country]"
+        );
     }
 
-    pub fn print_search_results(query: &str, events: &[&Event]) -> io::Result<()> {
-        let stdout = io::stdout();
-        let mut handle = stdout.lock();
-
-        writeln!(handle, "🔍 Search results for: \"{}\"", query)?;
-        writeln!(handle, "{}", "─".repeat(60))?;
-
-        if events.is_empty() {
-            writeln!(handle, "  No matching events found.")?;
-        } else {
-            for ev in events {
-                let date_str = ev.start.format("%Y-%m-%d").to_string();
-                let time_str = if ev.all_day {
-                    "ALL DAY".to_string()
-                } else {
-                    format!("{}-{}", ev.start.format("%H:%M"), ev.end.format("%H:%M"))
-                };
-                let summary_clean = ev.clean_summary();
-                let loc_str = ev
-                    .clean_location()
-                    .map(|l| format!(" [{}]", l))
-                    .unwrap_or_default();
-
-                writeln!(
-                    handle,
-                    "  {}  {:<11} │ {:<25} │ UID: {}{}",
-                    date_str, time_str, summary_clean, ev.uid, loc_str
-                )?;
-            }
-        }
-        writeln!(handle)?;
-        Ok(())
+    #[test]
+    fn empty_day_message() {
+        let mut buf = Vec::new();
+        print_day(&mut buf, NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(), &[]).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.starts_with("📅 Monday, 07 September 2026"));
+        assert!(text.contains("No events scheduled."));
     }
 }

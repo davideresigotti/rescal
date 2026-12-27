@@ -2,6 +2,19 @@
 
 `rescal` provides four primary views and modal dialogs designed for terminal workflows.
 
+## 0. Common Elements
+
+- **Header**: view tabs (`1`–`4`, active one highlighted), the selected date (`< h  Fri, 23 Oct 2026  l >`),
+  and a spinner with `syncing` / `uploading` while a background sync runs.
+- **Footer**: status messages (4 s), the Yank Mode banner, or key hints for the current view.
+- **Event colors**: each event is drawn in its calendar's `color` from `config.toml` (named
+  color or `#rrggbb`); the selected event is yellow; the yank ghost is magenta.
+- **Timeline columns (Day and Week)**: the first row under each day's title is the
+  **all-day strip** (`◆ Holiday +2` — the selected or first all-day event, plus a count).
+  Below it, each row is 15 minutes (more rows per hour on tall terminals). Overlapping
+  events are packed side by side into lanes; an event that crosses midnight is drawn on both
+  days, clipped to each. Today's column shows a red `─ HH:MM ─` marker at the current time.
+
 ---
 
 ## 1. WEEK View (Default View)
@@ -150,25 +163,35 @@ Displays all 12 mini-months in a 3x4 grid with day numbers, density badges, and 
 
 ## 5. Modal Dialogs
 
-### Quick Event Creation (`a`) & Edit Event (`e`)
+### Add (`a`), Edit (`e`) & Duplicate (`d`) Event
 ```text
-┌──────────────── Add / Edit Event ────────────────┐
-│ Title:      [ Sprint Planning                  ] │
-│ Date:       [ 2026-09-08                       ] │
-│ Start Time: [ 08:30                            ] │
-│ End Time:   [ 09:30                            ] │
-│ Duration:   [ 60m                              ] │
-│ Location:   [ Room 402                         ] │
-├──────────────────────────────────────────────────┤
-│ [Tab] Next field   [Enter] Save   [Esc] Cancel   │
-└──────────────────────────────────────────────────┘
+┌ Add Event ───────────────────────────────────────────────────┐
+│Title:      [ Sprint Planning ]                               │
+│Date:       [ 2026-09-08 ]                                    │
+│Start Time: [ 08:30 ]                                         │
+│End Time:   [ 09:30 ]                                         │
+│Duration:   [ 1h ]                                            │
+│Location:   [ Room 402 ]                                      │
+│Calendar:   [ work ]  Work                                    │
+│                                                              │
+│✗ Invalid date 'someday' (shown only when input is invalid)   │
+│[Tab] Next field  [←/→] Calendar  [Enter] Save  [Esc] Cancel  │
+└──────────────────────────────────────────────────────────────┘
 ```
+The border is cyan for Add, yellow for Edit and magenta for Duplicate. The calendar's
+display name is shown next to its id in the calendar's color.
 
 #### Key Ergonomic Features:
 - **Instant Auto-Replacement**: When focusing any pre-filled field (e.g., Start Time, End Time, Duration), the text is highlighted and automatically replaced on the first typed character, eliminating the need to manually backspace and delete default text. Pressing `Backspace` on a focused pristine field immediately clears the entire field.
-- **Current Time & 60m Duration by Default**: When opening the creation modal (`a`), Start Time defaults to the current system time (`HH:MM`), Duration defaults to `60m`, and End Time defaults to Start Time + 60 minutes.
+- **Sensible Defaults**: The creation form (`a`) uses the selected day, the current time, a `1h` duration (End = Start + 1h) and the default calendar.
 - **Real-Time Bidirectional Time Synchronization**:
   - Updating **Start Time** automatically recalculates and updates **End Time** based on Duration.
-  - Updating **End Time** automatically calculates and updates **Duration** (e.g. entering `10:00` with start `08:30` updates duration to `90m`).
+  - Updating **End Time** automatically calculates and updates **Duration** (e.g. entering `10:00` with start `08:30` updates duration to `1h30m`; an end before the start means the next day).
   - Updating **Duration** automatically calculates and updates **End Time**.
-- **Lenient Time Inputs**: Supports shorthand numeric entries such as `14` (populates `14:00`), `9` (`09:00`), `1430` (`14:30`), or `930` (`09:30`).
+- **Lenient Inputs**: Times accept `14` (`14:00`), `9` (`09:00`), `1430` (`14:30`), `2pm`; dates accept `tomorrow`, `next fri`, `2026-09-15`.
+- **Validation**: invalid input keeps the form open and shows the error in red; unknown or read-only calendars are rejected.
+
+### Other Modals
+- **Delete confirmation** (`x`): event title and calendar; `y`/`Enter` deletes, `n`/`Esc` cancels.
+- **Search** (`/`): live results (date, time, title, calendar); `↑`/`↓` select, `Enter` jumps to the event's day and selects it.
+- **Help** (`?`): keybinding overview.

@@ -1,346 +1,482 @@
-use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::PathBuf;
+//! `config.toml` schema and calendar registry.
+//!
+//! Only non-secret settings live here (AGENTS.md §3.5): calendar metadata,
+//! the public Google OAuth client ID, and CalDAV server URLs / usernames.
+//! Passwords, client secrets and tokens are stored by `sync::secrets`.
 
-/// Rescal main configuration struct.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+use crate::paths::{Paths, write_atomic};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
-    #[serde(default = "default_default_calendar")]
+    /// Calendar that new events go to when none is given.
+    #[serde(default = "default_calendar_id")]
     pub default_calendar: String,
 
-    #[serde(default = "default_time_format")]
-    pub time_format_24h: bool,
-
-    #[serde(default = "default_week_start_monday")]
-    pub week_start_monday: bool,
-
+    /// Hour the TUI timeline scrolls to when there is nothing to focus.
     #[serde(default = "default_timeline_start_hour")]
     pub timeline_start_hour: u32,
 
-    #[serde(default = "default_timeline_end_hour")]
-    pub timeline_end_hour: u32,
+    /// Start a background sync when the TUI opens.
+    #[serde(default = "default_true")]
+    pub sync_on_startup: bool,
 
     #[serde(default)]
     pub calendars: Vec<CalendarConfig>,
 
-    #[serde(skip)]
-    pub custom_data_dir: Option<PathBuf>,
+    /// Non-secret Google OAuth settings.
+    #[serde(default, skip_serializing_if = "GoogleConfig::is_empty")]
+    pub google: GoogleConfig,
+
+    /// CalDAV accounts (server + username). Passwords live in the `0600`
+    /// credentials file, keyed by account `id`.
+    #[serde(default, rename = "caldav", skip_serializing_if = "Vec::is_empty")]
+    pub caldav_accounts: Vec<CaldavAccount>,
 }
 
-fn default_default_calendar() -> String {
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct GoogleConfig {
+    /// Public OAuth client ID (visible in the browser address bar, not a secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+}
+
+impl GoogleConfig {
+    fn is_empty(&self) -> bool {
+        self.client_id.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaldavAccount {
+    /// Short identifier, referenced by `CalendarConfig::account`.
+    pub id: String,
+    /// URL the user logged in with (server root or principal/home URL).
+    pub url: String,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CalendarConfig {
+    /// Local identifier; also the directory name under `calendars/`.
+    pub id: String,
+    pub name: String,
+    /// Named terminal color (`blue`, `green`, ...) or `#rrggbb`.
+    #[serde(default = "default_color")]
+    pub color: String,
+    #[serde(default, rename = "type")]
+    pub kind: CalendarKind,
+    /// Remote identity: the Google calendar ID, or the CalDAV collection URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// CalDAV account this calendar belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CalendarKind {
+    #[default]
+    Local,
+    Google,
+    Caldav,
+}
+
+impl CalendarConfig {
+    pub fn is_remote(&self) -> bool {
+        self.kind != CalendarKind::Local
+    }
+}
+
+/// A calendar reported by a remote provider during login or sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredCalendar {
+    /// Google calendar ID or CalDAV collection URL.
+    pub remote: String,
+    pub name: String,
+    pub color: Option<String>,
+    pub read_only: bool,
+    /// Google's primary calendar (preferred as the default calendar).
+    pub primary: bool,
+}
+
+const PALETTE: [&str; 7] = ["blue", "green", "yellow", "magenta", "cyan", "red", "white"];
+
+fn default_calendar_id() -> String {
     "default".to_string()
-}
-
-fn default_time_format() -> bool {
-    true
-}
-
-fn default_week_start_monday() -> bool {
-    true
 }
 
 fn default_timeline_start_hour() -> u32 {
     8
 }
 
-fn default_timeline_end_hour() -> u32 {
-    22
+fn default_true() -> bool {
+    true
+}
+
+fn default_color() -> String {
+    "blue".to_string()
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            default_calendar: default_default_calendar(),
-            time_format_24h: default_time_format(),
-            week_start_monday: default_week_start_monday(),
+            default_calendar: default_calendar_id(),
             timeline_start_hour: default_timeline_start_hour(),
-            timeline_end_hour: default_timeline_end_hour(),
+            sync_on_startup: true,
             calendars: vec![CalendarConfig {
-                id: "default".to_string(),
+                id: default_calendar_id(),
                 name: "Personal".to_string(),
-                color: "blue".to_string(),
-                calendar_type: CalendarType::Local,
+                color: default_color(),
+                kind: CalendarKind::Local,
                 url: None,
-                user: None,
-                auth_service: None,
-                client_id: None,
+                account: None,
                 read_only: false,
             }],
-            custom_data_dir: None,
+            google: GoogleConfig::default(),
+            caldav_accounts: Vec::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CalendarConfig {
-    pub id: String,
-    pub name: String,
-    #[serde(default = "default_calendar_color")]
-    pub color: String,
-    #[serde(default = "default_calendar_type", rename = "type")]
-    pub calendar_type: CalendarType,
-    pub url: Option<String>,
-    pub user: Option<String>,
-    pub auth_service: Option<String>,
-    #[serde(default)]
-    pub client_id: Option<String>,
-    #[serde(default)]
-    pub read_only: bool,
-}
-
-fn default_calendar_color() -> String {
-    "blue".to_string()
-}
-
-fn default_calendar_type() -> CalendarType {
-    CalendarType::Local
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum CalendarType {
-    Local,
-    Google,
-    Caldav,
 }
 
 impl Config {
-    /// Strict XDG compliant configuration path:
-    /// `$XDG_CONFIG_HOME/rescal/config.toml` (or `~/.config/rescal/config.toml`)
-    pub fn config_path() -> Result<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-            && !xdg.trim().is_empty()
-        {
-            return Ok(PathBuf::from(xdg).join("rescal").join("config.toml"));
-        }
-        let home = dirs::home_dir().context("Could not determine user home directory")?;
-        Ok(home.join(".config").join("rescal").join("config.toml"))
+    /// Loads `config.toml`, writing the default one on first run, and makes
+    /// sure every calendar directory exists.
+    pub fn load(paths: &Paths) -> Result<Self> {
+        paths.ensure()?;
+        let config = match std::fs::read_to_string(&paths.config_file) {
+            Ok(content) => toml::from_str(&content)
+                .with_context(|| format!("Failed to parse {}", paths.config_file.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let config = Config::default();
+                config.save(paths)?;
+                config
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("Failed to read {}", paths.config_file.display()));
+            }
+        };
+        config.ensure_calendar_dirs(paths)?;
+        Ok(config)
     }
 
-    /// Strict XDG compliant data directory:
-    /// `$XDG_DATA_HOME/rescal/calendars/` (or `~/.local/share/rescal/calendars/`)
-    pub fn calendars_dir() -> Result<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
-            && !xdg.trim().is_empty()
-        {
-            return Ok(PathBuf::from(xdg).join("rescal").join("calendars"));
-        }
-        let home = dirs::home_dir().context("Could not determine user home directory")?;
-        Ok(home
-            .join(".local")
-            .join("share")
-            .join("rescal")
-            .join("calendars"))
-    }
-
-    /// Strict XDG compliant cache directory:
-    /// `$XDG_CACHE_HOME/rescal/` (or `~/.cache/rescal/`)
-    pub fn cache_dir() -> Result<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
-            && !xdg.trim().is_empty()
-        {
-            return Ok(PathBuf::from(xdg).join("rescal"));
-        }
-        let home = dirs::home_dir().context("Could not determine user home directory")?;
-        Ok(home.join(".cache").join("rescal"))
-    }
-
-    /// Strict XDG compliant state directory:
-    /// `$XDG_STATE_HOME/rescal/` (or `~/.local/state/rescal/`)
-    pub fn state_dir() -> Result<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_STATE_HOME")
-            && !xdg.trim().is_empty()
-        {
-            return Ok(PathBuf::from(xdg).join("rescal"));
-        }
-        let home = dirs::home_dir().context("Could not determine user home directory")?;
-        Ok(home.join(".local").join("state").join("rescal"))
-    }
-
-    /// Load config from disk, creating default config and data directories if they don't exist.
-    pub fn load() -> Result<Self> {
-        let path = Self::config_path()?;
-        if path.exists() {
-            let content = fs::read_to_string(&path)
-                .with_context(|| format!("Failed to read config from {:?}", path))?;
-            let config: Config = toml::from_str(&content)
-                .with_context(|| format!("Failed to parse TOML configuration from {:?}", path))?;
-            config.ensure_missing_dirs()?;
-            Ok(config)
-        } else {
-            let config = Config::default();
-            config.save()?;
-            config.ensure_dirs()?;
-            Ok(config)
-        }
-    }
-
-    /// Save config to disk.
-    pub fn save(&self) -> Result<()> {
-        let path = Self::config_path()?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Failed to create config directory {:?}", parent))?;
-        }
+    pub fn save(&self, paths: &Paths) -> Result<()> {
         let serialized =
-            toml::to_string_pretty(self).context("Failed to serialize configuration to TOML")?;
-        fs::write(&path, serialized)
-            .with_context(|| format!("Failed to write configuration file {:?}", path))?;
-        Ok(())
+            toml::to_string_pretty(self).context("Failed to serialize configuration")?;
+        write_atomic(&paths.config_file, serialized.as_bytes())
     }
 
-    /// Returns the root directory containing calendar subdirectories.
-    pub fn calendars_root(&self) -> Result<PathBuf> {
-        match &self.custom_data_dir {
-            Some(dir) => Ok(dir.clone()),
-            None => Self::calendars_dir(),
-        }
-    }
-
-    /// Ensure required data and state directories exist.
-    pub fn ensure_dirs(&self) -> Result<()> {
-        let cal_dir = self.calendars_root()?;
-        fs::create_dir_all(&cal_dir)
-            .with_context(|| format!("Failed to create calendar directory {:?}", cal_dir))?;
-
+    pub fn ensure_calendar_dirs(&self, paths: &Paths) -> Result<()> {
         for cal in &self.calendars {
-            let dir = cal_dir.join(&cal.id);
-            fs::create_dir_all(&dir)
-                .with_context(|| format!("Failed to create directory for calendar {:?}", dir))?;
+            let dir = paths.calendar_dir(&cal.id);
+            std::fs::create_dir_all(&dir)
+                .with_context(|| format!("Failed to create {}", dir.display()))?;
         }
-
-        if self.custom_data_dir.is_none() {
-            let state_dir = Self::state_dir()?;
-            fs::create_dir_all(&state_dir)
-                .with_context(|| format!("Failed to create state directory {:?}", state_dir))?;
-
-            let cache_dir = Self::cache_dir()?;
-            fs::create_dir_all(&cache_dir)
-                .with_context(|| format!("Failed to create cache directory {:?}", cache_dir))?;
-        }
-
         Ok(())
     }
 
-    /// Only invoke `create_dir_all` for directories that do not already exist.
-    fn ensure_missing_dirs(&self) -> Result<()> {
-        let cal_dir = self.calendars_root()?;
-        if !cal_dir.exists() {
-            fs::create_dir_all(&cal_dir)
-                .with_context(|| format!("Failed to create calendar directory {:?}", cal_dir))?;
-        }
-
-        for cal in &self.calendars {
-            let dir = cal_dir.join(&cal.id);
-            if !dir.exists() {
-                fs::create_dir_all(&dir)
-                    .with_context(|| format!("Failed to create directory for calendar {:?}", dir))?;
-            }
-        }
-
-        if self.custom_data_dir.is_none() {
-            let state_dir = Self::state_dir()?;
-            if !state_dir.exists() {
-                fs::create_dir_all(&state_dir)
-                    .with_context(|| format!("Failed to create state directory {:?}", state_dir))?;
-            }
-
-            let cache_dir = Self::cache_dir()?;
-            if !cache_dir.exists() {
-                fs::create_dir_all(&cache_dir)
-                    .with_context(|| format!("Failed to create cache directory {:?}", cache_dir))?;
-            }
-        }
-
-        Ok(())
+    pub fn calendar(&self, id: &str) -> Option<&CalendarConfig> {
+        self.calendars.iter().find(|c| c.id == id)
     }
 
-    /// Get directory for a specific calendar ID
-    pub fn calendar_dir(&self, calendar_id: &str) -> Result<PathBuf> {
-        Ok(self.calendars_root()?.join(calendar_id))
+    pub fn caldav_account(&self, id: &str) -> Option<&CaldavAccount> {
+        self.caldav_accounts.iter().find(|a| a.id == id)
     }
 
-    /// Automatically register discovered Google calendars in config, assigning colors and slugs.
-    pub fn ensure_google_calendars(
-        &mut self,
-        google_calendars: &[crate::sync::google::GoogleCalendarInfo],
-    ) -> bool {
-        let mut changed = false;
-        let mut used_colors: Vec<String> =
-            self.calendars.iter().map(|c| c.color.clone()).collect();
-        let palette = ["blue", "green", "yellow", "magenta", "cyan", "red", "white"];
-
-        for (i, gcal) in google_calendars.iter().enumerate() {
-            let gcal_id = &gcal.id;
-            let summary = gcal.summary.as_deref().unwrap_or("Calendar");
-            let is_primary = gcal.primary.unwrap_or(false);
-
-            // Check if already in config by url or id
-            let exists = self.calendars.iter().any(|c| {
-                c.url.as_deref() == Some(gcal_id)
-                    || (is_primary && (c.id == "google" || c.id == "personal" || c.url.as_deref() == Some("primary")))
-            });
-
-            if !exists {
-                let mut slug = crate::sync::google::slugify_name(summary);
-                if self.calendars.iter().any(|c| c.id == slug) {
-                    slug = format!("{}-{}", slug, i + 1);
+    /// Fuzzy calendar lookup used by `-<calendar>` shortcuts and `-c` flags:
+    /// exact id, then exact name (spaces may be written as `-` or `_`), then
+    /// an id or name prefix of at least two characters. Case-insensitive.
+    pub fn find_calendar(&self, candidate: &str) -> Option<&CalendarConfig> {
+        let cand = candidate.trim().to_lowercase();
+        if cand.is_empty() {
+            return None;
+        }
+        let names = |c: &CalendarConfig| {
+            let n = c.name.to_lowercase();
+            [n.clone(), n.replace(' ', "-"), n.replace(' ', "_")]
+        };
+        self.calendars
+            .iter()
+            .find(|c| c.id.to_lowercase() == cand)
+            .or_else(|| self.calendars.iter().find(|c| names(c).contains(&cand)))
+            .or_else(|| {
+                if cand.chars().count() < 2 {
+                    return None;
                 }
-
-                // Pick an unused color if possible
-                let color = palette
+                self.calendars
                     .iter()
-                    .find(|col| !used_colors.iter().any(|u| u == **col))
-                    .copied()
-                    .unwrap_or_else(|| palette[i % palette.len()]);
-                used_colors.push(color.to_string());
+                    .find(|c| c.id.to_lowercase().starts_with(&cand))
+                    .or_else(|| {
+                        self.calendars
+                            .iter()
+                            .find(|c| names(c).iter().any(|n| n.starts_with(&cand)))
+                    })
+            })
+    }
 
-                let is_read_only = gcal
-                    .access_role
-                    .as_deref()
-                    .map(|r| r == "reader" || r == "freeBusyReader")
-                    .unwrap_or(false);
+    /// Resolves an optional user-supplied calendar name to a configured
+    /// calendar ID, defaulting to `default_calendar`.
+    pub fn resolve_calendar(&self, input: Option<&str>) -> Result<String> {
+        match input {
+            Some(name) => match self.find_calendar(name) {
+                Some(cal) => Ok(cal.id.clone()),
+                None => bail!(
+                    "Unknown calendar '{}'. Configured calendars: {}",
+                    name,
+                    self.calendars
+                        .iter()
+                        .map(|c| c.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            },
+            None => Ok(self.default_calendar.clone()),
+        }
+    }
 
-                self.calendars.push(CalendarConfig {
-                    id: slug,
-                    name: summary.to_string(),
-                    color: color.to_string(),
-                    calendar_type: CalendarType::Google,
-                    url: Some(gcal_id.clone()),
-                    user: None,
-                    auth_service: Some("rescal_google_oauth".to_string()),
-                    client_id: None,
-                    read_only: is_read_only,
+    /// Registers calendars reported by a provider. Existing entries are
+    /// matched by remote identity and keep their local id, name and color;
+    /// their read-only flag follows the server. Returns the ids of newly
+    /// added calendars.
+    pub fn merge_discovered(
+        &mut self,
+        kind: CalendarKind,
+        account: Option<&str>,
+        discovered: &[DiscoveredCalendar],
+    ) -> Vec<String> {
+        let mut added = Vec::new();
+        for found in discovered {
+            let existing = self.calendars.iter_mut().find(|c| {
+                c.kind == kind
+                    && c.account.as_deref() == account
+                    && (c.url.as_deref() == Some(found.remote.as_str())
+                        || (found.primary
+                            && kind == CalendarKind::Google
+                            && matches!(c.url.as_deref(), None | Some("primary"))))
+            });
+            if let Some(cal) = existing {
+                cal.url = Some(found.remote.clone());
+                cal.read_only = found.read_only;
+                continue;
+            }
+
+            let base = slugify(&found.name);
+            let mut id = base.clone();
+            let mut n = 2;
+            while self.calendars.iter().any(|c| c.id == id) {
+                id = format!("{}-{}", base, n);
+                n += 1;
+            }
+            let color = found.color.clone().unwrap_or_else(|| {
+                PALETTE
+                    .iter()
+                    .find(|p| !self.calendars.iter().any(|c| c.color == **p))
+                    .unwrap_or(&PALETTE[self.calendars.len() % PALETTE.len()])
+                    .to_string()
+            });
+            self.calendars.push(CalendarConfig {
+                id: id.clone(),
+                name: found.name.clone(),
+                color,
+                kind,
+                url: Some(found.remote.clone()),
+                account: account.map(str::to_string),
+                read_only: found.read_only,
+            });
+            added.push(id);
+        }
+
+        // The first remote login replaces the built-in local default, so quick
+        // adds land somewhere that syncs. Users can change it in config.toml.
+        let default_is_builtin = self
+            .calendar(&self.default_calendar)
+            .is_none_or(|c| c.kind == CalendarKind::Local && c.id == default_calendar_id());
+        if default_is_builtin {
+            let preferred = discovered
+                .iter()
+                .filter(|d| !d.read_only)
+                .max_by_key(|d| d.primary)
+                .and_then(|d| {
+                    self.calendars
+                        .iter()
+                        .find(|c| c.kind == kind && c.url.as_deref() == Some(d.remote.as_str()))
                 });
-                changed = true;
-            } else if is_primary
-                && let Some(c) = self
-                    .calendars
-                    .iter_mut()
-                    .find(|c| c.id == "google" || c.id == "personal")
-                && c.url.is_none()
-            {
-                c.url = Some(gcal_id.clone());
-                changed = true;
+            if let Some(cal) = preferred {
+                self.default_calendar = cal.id.clone();
             }
         }
+        added
+    }
+}
 
-        // If default_calendar is "default" and we have Google calendars, set default_calendar to personal/google
-        if self.default_calendar == "default"
-            && let Some(primary_cal) = self
-                .calendars
-                .iter()
-                .find(|c| c.calendar_type == CalendarType::Google)
-        {
-            self.default_calendar = primary_cal.id.clone();
-            changed = true;
+/// Lowercase, ASCII, dash-separated identifier safe for directory names.
+pub fn slugify(name: &str) -> String {
+    let mut slug = String::with_capacity(name.len());
+    for c in name.to_lowercase().chars() {
+        let mapped = match c {
+            'a'..='z' | '0'..='9' => Some(c),
+            'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => Some('a'),
+            'è' | 'é' | 'ê' | 'ë' => Some('e'),
+            'ì' | 'í' | 'î' | 'ï' => Some('i'),
+            'ò' | 'ó' | 'ô' | 'ö' | 'õ' => Some('o'),
+            'ù' | 'ú' | 'û' | 'ü' => Some('u'),
+            'ç' => Some('c'),
+            'ñ' => Some('n'),
+            _ => None,
+        };
+        match mapped {
+            Some(m) => slug.push(m),
+            None if !slug.is_empty() && !slug.ends_with('-') => slug.push('-'),
+            None => {}
         }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "calendar".to_string()
+    } else {
+        slug.to_string()
+    }
+}
 
-        if changed {
-            let _ = self.save();
-            let _ = self.ensure_dirs();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn discovered(remote: &str, name: &str) -> DiscoveredCalendar {
+        DiscoveredCalendar {
+            remote: remote.to_string(),
+            name: name.to_string(),
+            color: None,
+            read_only: false,
+            primary: false,
         }
-        changed
+    }
+
+    #[test]
+    fn slugify_handles_accents_and_separators() {
+        assert_eq!(slugify("Work Calendar"), "work-calendar");
+        assert_eq!(slugify("Café / Perso"), "cafe-perso");
+        assert_eq!(slugify("Festività in Italia"), "festivita-in-italia");
+        assert_eq!(slugify("***"), "calendar");
+    }
+
+    #[test]
+    fn legacy_config_parses() {
+        let toml = r#"
+default_calendar = "google"
+time_format_24h = true
+timeline_start_hour = 7
+
+[[calendars]]
+id = "google"
+name = "Google Calendar"
+color = "green"
+type = "google"
+url = "user@example.com"
+auth_service = "rescal_google_oauth"
+read_only = false
+
+[google]
+client_id = "123.apps.example.com"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.default_calendar, "google");
+        assert_eq!(config.timeline_start_hour, 7);
+        assert_eq!(config.calendars[0].kind, CalendarKind::Google);
+        assert_eq!(config.calendars[0].url.as_deref(), Some("user@example.com"));
+        assert_eq!(
+            config.google.client_id.as_deref(),
+            Some("123.apps.example.com")
+        );
+        assert!(config.sync_on_startup);
+    }
+
+    #[test]
+    fn config_roundtrips_through_toml() {
+        let mut config = Config::default();
+        config.caldav_accounts.push(CaldavAccount {
+            id: "home".into(),
+            url: "https://dav.example.com".into(),
+            username: "alex".into(),
+        });
+        let text = toml::to_string_pretty(&config).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back, config);
+    }
+
+    #[test]
+    fn find_calendar_matches_id_name_and_prefix() {
+        let mut config = Config::default();
+        config.merge_discovered(
+            CalendarKind::Google,
+            None,
+            &[discovered("w@example.com", "Work Stuff")],
+        );
+        assert_eq!(config.find_calendar("WORK-STUFF").unwrap().id, "work-stuff");
+        assert_eq!(config.find_calendar("work stuff").unwrap().id, "work-stuff");
+        assert_eq!(config.find_calendar("wo").unwrap().id, "work-stuff");
+        assert!(config.find_calendar("w").is_none());
+        assert_eq!(config.find_calendar("personal").unwrap().id, "default");
+        assert!(config.resolve_calendar(Some("nope")).is_err());
+    }
+
+    #[test]
+    fn merge_discovered_is_idempotent_and_updates_read_only() {
+        let mut config = Config::default();
+        let mut cal = discovered("https://dav.example.com/cal/home/", "Home");
+        let added = config.merge_discovered(CalendarKind::Caldav, Some("srv"), &[cal.clone()]);
+        assert_eq!(added, vec!["home".to_string()]);
+        assert_eq!(config.default_calendar, "home");
+
+        cal.read_only = true;
+        let added = config.merge_discovered(CalendarKind::Caldav, Some("srv"), &[cal]);
+        assert!(added.is_empty());
+        assert_eq!(config.calendars.len(), 2);
+        assert!(config.calendar("home").unwrap().read_only);
+    }
+
+    #[test]
+    fn merge_discovered_avoids_id_collisions() {
+        let mut config = Config::default();
+        config.merge_discovered(
+            CalendarKind::Google,
+            None,
+            &[discovered("a", "Personal Stuff")],
+        );
+        config.merge_discovered(
+            CalendarKind::Caldav,
+            Some("x"),
+            &[discovered("b", "Personal Stuff")],
+        );
+        let ids: Vec<_> = config.calendars.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["default", "personal-stuff", "personal-stuff-2"]);
+    }
+
+    #[test]
+    fn google_primary_adopts_legacy_entry() {
+        let mut config = Config::default();
+        config.calendars.push(CalendarConfig {
+            id: "google".into(),
+            name: "Google Calendar".into(),
+            color: "green".into(),
+            kind: CalendarKind::Google,
+            url: None,
+            account: None,
+            read_only: false,
+        });
+        let mut primary = discovered("user@example.com", "user@example.com");
+        primary.primary = true;
+        let added = config.merge_discovered(CalendarKind::Google, None, &[primary]);
+        assert!(added.is_empty());
+        assert_eq!(
+            config.calendar("google").unwrap().url.as_deref(),
+            Some("user@example.com")
+        );
+        assert_eq!(config.default_calendar, "google");
     }
 }

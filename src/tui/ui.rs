@@ -1,495 +1,315 @@
-use crate::tui::app::{App, ModalState, ViewMode};
-use crate::tui::views::{render_day_view, render_month_view, render_week_view, render_year_view};
+//! Root renderer: header with view tabs, the active view, footer with
+//! status / key hints, and modal overlays.
+
+use super::app::{App, Modal, ViewMode};
+use super::form::{EventForm, FIELDS, LABELS};
+use super::views::{render_day_view, render_month_view, render_week_view, render_year_view};
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    Frame,
+    layout::{Constraint, Flex, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
-    Frame,
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
-pub fn render_ui(f: &mut Frame, app: &App) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3), // Header & view selector
-            Constraint::Min(0),    // Main view
-            Constraint::Length(1), // Footer keybinding / status
-        ])
-        .split(f.area());
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-    render_header(f, app, chunks[0]);
+/// Rows taken by the header (3) and footer (1).
+pub const CHROME_ROWS: u16 = 4;
 
-    match app.view_mode {
-        ViewMode::Day => render_day_view(f, app, chunks[1]),
-        ViewMode::Week => render_week_view(f, app, chunks[1]),
-        ViewMode::Month => render_month_view(f, app, chunks[1]),
-        ViewMode::Year => render_year_view(f, app, chunks[1]),
+pub fn render(f: &mut Frame, app: &App) {
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(f.area());
+    render_header(f, app, header);
+    match app.view {
+        ViewMode::Day => render_day_view(f, app, body),
+        ViewMode::Week => render_week_view(f, app, body),
+        ViewMode::Month => render_month_view(f, app, body),
+        ViewMode::Year => render_year_view(f, app, body),
     }
+    render_footer(f, app, footer);
+    render_modal(f, app);
+}
 
-    render_footer(f, app, chunks[2]);
-
-    render_modals(f, app);
+fn bold(color: Color) -> Style {
+    Style::default().fg(color).add_modifier(Modifier::BOLD)
 }
 
 fn render_header(f: &mut Frame, app: &App, area: Rect) {
-    let tab_style = |mode: ViewMode| {
-        if app.view_mode == mode {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
+    let tab = |mode: ViewMode, label: &'static str| {
+        let style = if app.view == mode {
+            bold(Color::Yellow)
         } else {
             Style::default().fg(Color::DarkGray)
-        }
+        };
+        [Span::raw(" ["), Span::styled(label, style), Span::raw("]")]
     };
-
-    let title_prefix = Span::styled(" rescal ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
-    let tabs = vec![
-        Span::raw(" ["),
-        Span::styled("1 Day (3-Col)", tab_style(ViewMode::Day)),
-        Span::raw("]  ["),
-        Span::styled("2 Week", tab_style(ViewMode::Week)),
-        Span::raw("]  ["),
-        Span::styled("3 Month", tab_style(ViewMode::Month)),
-        Span::raw("]  ["),
-        Span::styled("4 Year", tab_style(ViewMode::Year)),
-        Span::raw("]"),
-    ];
-
-    let header_line = Line::from([vec![title_prefix], tabs].concat());
-
-    let right_info = format!(
-        "< h  {}  l >",
-        app.selected_date.format("%a, %d %b %Y")
-    );
-
+    let mut title = vec![Span::styled(" rescal ", bold(Color::Cyan))];
+    title.extend(tab(ViewMode::Day, "1 Day (3-Col)"));
+    title.extend(tab(ViewMode::Week, "2 Week"));
+    title.extend(tab(ViewMode::Month, "3 Month"));
+    title.extend(tab(ViewMode::Year, "4 Year"));
+    title.push(Span::raw(" "));
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan))
-        .title(header_line)
-        .title_alignment(Alignment::Left);
-
+        .title(Line::from(title));
+    let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let right_area = Rect {
-        x: area.x + area.width.saturating_sub(right_info.len() as u16 + 3),
-        y: area.y + 1,
-        width: (right_info.len() + 2) as u16,
-        height: 1,
-    };
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            right_info,
-            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )),
-        right_area,
-    );
+    let mut right = Vec::new();
+    if app.sync.busy() {
+        let label = if app.sync.full_sync_running() {
+            "syncing"
+        } else {
+            "uploading"
+        };
+        right.push(Span::styled(
+            format!("{} {}  ", SPINNER[app.spinner % SPINNER.len()], label),
+            bold(Color::Cyan),
+        ));
+    }
+    right.push(Span::styled(
+        format!("< h  {}  l >", app.selected_date.format("%a, %d %b %Y")),
+        bold(Color::Yellow),
+    ));
+    f.render_widget(Paragraph::new(Line::from(right)).right_aligned(), inner);
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
-    if app.is_syncing {
-        const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-        let spin = SPINNER[app.sync_spinner_idx % SPINNER.len()];
-        let p = Paragraph::new(Span::styled(
-            format!(" {} Syncing calendars...", spin),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ));
-        f.render_widget(p, area);
-        return;
-    }
-
-    if app.is_yank_mode() {
-        let p = Paragraph::new(Span::styled(
-            " ⎘ YANK MODE: [h/l] Move Day  [j/k] Move Hour (whole view)  [p] Paste Event  [Esc] Cancel",
+    let (text, style) = if app.is_yank_mode() {
+        (
+            " ⎘ YANK MODE: [h/l] Day  [j/k] Hour  [w/b] Week  [p] Paste  [Esc] Cancel".to_string(),
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
-        ));
-        f.render_widget(p, area);
-        return;
-    }
-
-    if let Some(msg) = app.status() {
-        let p = Paragraph::new(Span::styled(
-            format!(" ℹ {}", msg),
-            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        ));
-        f.render_widget(p, area);
-        return;
-    }
-
-    let shortcuts = match app.view_mode {
-        ViewMode::Day => {
-            "[h/l] Day  [j/k] Events  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [r] Reload  [q] Quit"
-        }
-        ViewMode::Week => {
-            "[h/l] Day  [j/k] Events  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [r] Reload  [t] Today  [q] Quit"
-        }
-        ViewMode::Month => {
-            "[h/j/k/l] Move  [y] Yank  [p] Paste  [d] Dup  [x] Del  [a] Add  [e] Edit  [r] Reload  [t] Today  [q] Quit"
-        }
-        ViewMode::Year => {
-            "[h/j/k/l] Navigate  [w/b] Prev/Next Year  [Enter] Month  [r] Reload  [q] Quit"
-        }
+        )
+    } else if let Some(msg) = app.status() {
+        (format!(" ℹ {}", msg), bold(Color::Yellow))
+    } else {
+        let hints = match app.view {
+            ViewMode::Day | ViewMode::Week => {
+                "[h/l] Day  [j/k] Events  [J/K] Move  [^j/^k] Resize  [y/p] Yank/Paste  [a] Add  [e] Edit  [d] Dup  [x] Del  [r] Sync  [?] Help  [q] Quit"
+            }
+            ViewMode::Month => {
+                "[h/j/k/l] Move  [w/b] Month  [Enter] Week  [a] Add  [e] Edit  [x] Del  [r] Sync  [?] Help  [q] Quit"
+            }
+            ViewMode::Year => {
+                "[h/j/k/l] Navigate  [w/b] Year  [Enter] Month  [r] Sync  [?] Help  [q] Quit"
+            }
+        };
+        (format!(" {}", hints), Style::default().fg(Color::DarkGray))
     };
-
-    let p = Paragraph::new(Span::styled(
-        format!(" {}", shortcuts),
-        Style::default().fg(Color::DarkGray),
-    ));
-    f.render_widget(p, area);
+    f.render_widget(Paragraph::new(Span::styled(text, style)), area);
 }
 
-fn render_modals(f: &mut Frame, app: &App) {
+/// A centered box of at most `width` × `height` cells.
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let [row] = Layout::vertical([Constraint::Length(height.min(area.height))])
+        .flex(Flex::Center)
+        .areas(area);
+    let [cell] = Layout::horizontal([Constraint::Length(width.min(area.width))])
+        .flex(Flex::Center)
+        .areas(row);
+    cell
+}
+
+fn modal_block(title: &str, color: Color) -> Block<'_> {
+    Block::default()
+        .title(Span::styled(title, bold(color)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(color))
+}
+
+fn render_modal(f: &mut Frame, app: &App) {
     match &app.modal {
-        ModalState::None => {}
-        ModalState::Help => {
-            let area = centered_rect(65, 68, f.area());
-            f.render_widget(Clear, area);
-
-            let block = Block::default()
-                .title(" Help & Keybindings ")
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow));
-
-            let lines = vec![
-                Line::from(Span::styled("Navigation:", Style::default().add_modifier(Modifier::BOLD))),
-                Line::from("  1 / 2 / 3 / 4     - Switch Day / Week / Month / Year"),
-                Line::from("  h / l             - Move left / right between days"),
-                Line::from("  j / k             - Move down / up between events on selected day"),
-                Line::from("  g / G             - Jump to first / last event on selected day"),
-                Line::from("  w / b             - Next / previous interval (week/month)"),
-                Line::from("  t                 - Jump cursor to today"),
-                Line::from(""),
-                Line::from(Span::styled("Yank & Paste (Moving in Timeline):", Style::default().add_modifier(Modifier::BOLD))),
-                Line::from("  y                 - Yank (copy) selected event into clipboard (enters Yank Mode)"),
-                Line::from("  j / k (Yank Mode) - Move event preview hourly up/down across whole view"),
-                Line::from("  h / l (Yank Mode) - Move event preview across days"),
-                Line::from("  p                 - Paste yanked event at target day and hour"),
-                Line::from("  Esc (Yank Mode)   - Cancel yank placement"),
-                Line::from(""),
-                Line::from(Span::styled("Event Operations:", Style::default().add_modifier(Modifier::BOLD))),
-                Line::from("  d                 - Duplicate selected event (prefilled modal)"),
-                Line::from("  x / Del           - Delete selected event (prompts confirmation)"),
-                Line::from("  a / e             - Add event / Edit event"),
-                Line::from("  r / s             - Reload & synchronize with remote calendars"),
-                Line::from("  Shift+J / Shift+K - Move event later / earlier by 15m (in-place)"),
-                Line::from("  Shift+H / Shift+L - Move event to prev / next day"),
-                Line::from("  Ctrl+j / Ctrl+k   - Extend / shrink duration by 15m (min 15m)"),
-                Line::from(""),
-                Line::from(Span::styled("Press [Esc] or [q] to close this window", Style::default().fg(Color::DarkGray))),
-            ];
-
-            let p = Paragraph::new(lines).block(block);
-            f.render_widget(p, area);
-        }
-        ModalState::DeleteConfirm { title, .. } => {
-            let area = centered_rect(50, 20, f.area());
-            f.render_widget(Clear, area);
-
-            let block = Block::default()
-                .title(" Confirm Deletion ")
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Red));
-
-            let lines = vec![
-                Line::from("Are you sure you want to delete:"),
+        Modal::None => {}
+        Modal::Help => {
+            let section = |s: &'static str| {
                 Line::from(Span::styled(
-                    format!("\"{}\"?", title),
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-                )),
-                Line::from(""),
-                Line::from(Span::styled("[y/Enter] Confirm    [n/Esc] Cancel", Style::default().fg(Color::White))),
-            ];
-
-            let p = Paragraph::new(lines).block(block);
-            f.render_widget(p, area);
-        }
-        ModalState::AddEvent {
-            title,
-            date_str,
-            time_str,
-            end_time_str,
-            duration_str,
-            location_str,
-            active_field,
-            field_pristine,
-        }
-        | ModalState::CopyEvent {
-            title,
-            date_str,
-            time_str,
-            end_time_str,
-            duration_str,
-            location_str,
-            active_field,
-            field_pristine,
-            ..
-        }
-        | ModalState::DuplicateEvent {
-            title,
-            date_str,
-            time_str,
-            end_time_str,
-            duration_str,
-            location_str,
-            active_field,
-            field_pristine,
-            ..
-        } => {
-            let (modal_title, border_color) = match app.modal {
-                ModalState::DuplicateEvent { .. } => (" Duplicate Event ", Color::Magenta),
-                ModalState::CopyEvent { .. } => (" Copy Event ", Color::Magenta),
-                _ => (" Add Event ", Color::Cyan),
+                    s,
+                    Style::default().add_modifier(Modifier::BOLD),
+                ))
             };
-            let area = centered_rect(60, 52, f.area());
-            f.render_widget(Clear, area);
-
-            let block = Block::default()
-                .title(modal_title)
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(border_color));
-
-            let field_style = |idx: usize| {
-                if *active_field == idx {
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::White)
-                }
-            };
-
-            let value_style = |idx: usize, val: &str| {
-                if *active_field == idx {
-                    if *field_pristine && !val.is_empty() {
-                        Style::default().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                    }
-                } else {
-                    Style::default().fg(Color::White)
-                }
-            };
-
             let lines = vec![
-                Line::from(vec![
-                    Span::styled("Title:      ", field_style(0)),
-                    Span::raw("[ "),
-                    Span::styled(title, value_style(0, title)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("Date:       ", field_style(1)),
-                    Span::raw("[ "),
-                    Span::styled(date_str, value_style(1, date_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("Start Time: ", field_style(2)),
-                    Span::raw("[ "),
-                    Span::styled(time_str, value_style(2, time_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("End Time:   ", field_style(3)),
-                    Span::raw("[ "),
-                    Span::styled(end_time_str, value_style(3, end_time_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("Duration:   ", field_style(4)),
-                    Span::raw("[ "),
-                    Span::styled(duration_str, value_style(4, duration_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("Location:   ", field_style(5)),
-                    Span::raw("[ "),
-                    Span::styled(location_str, value_style(5, location_str)),
-                    Span::raw(" ]"),
-                ]),
+                section("Navigation"),
+                Line::from("  1 / 2 / 3 / 4     Day / Week / Month / Year view"),
+                Line::from("  h / l             Previous / next day"),
+                Line::from("  j / k             Next / previous event on the selected day"),
+                Line::from("  g / G             First / last event (Month/Year: first / last day)"),
+                Line::from("  w / b             Next / previous 3 days, week, month or year"),
+                Line::from("  t                 Today"),
+                Line::from("  Ctrl+d / Ctrl+u   Scroll timeline 4 hours"),
+                Line::from("  Ctrl+e / Ctrl+y   Scroll timeline 30 minutes"),
+                Line::from(""),
+                section("Editing in place"),
+                Line::from("  Shift+J / Shift+K Move event 15 minutes later / earlier"),
+                Line::from("  Shift+H / Shift+L Move event to previous / next day"),
+                Line::from("  Ctrl+j / Ctrl+k   Extend / shrink by 15 minutes (min 15m)"),
+                Line::from("  y, then j/k/h/l   Yank and move the copy; p pastes, Esc cancels"),
+                Line::from(""),
+                section("Events"),
+                Line::from(
+                    "  a / e / d         Add / edit / duplicate (form: Tab moves, ←/→ picks calendar)",
+                ),
+                Line::from("  x / Del           Delete (asks first)"),
+                Line::from("  /                 Search"),
+                Line::from("  r / s             Sync with Google Calendar and CalDAV servers"),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "[Tab] Next field   [Enter] Save   [Esc] Cancel",
+                    "[Esc] / [q] close",
                     Style::default().fg(Color::DarkGray),
                 )),
             ];
-
-            let p = Paragraph::new(lines).block(block);
-            f.render_widget(p, area);
-        }
-        ModalState::EditEvent {
-            title,
-            date_str,
-            time_str,
-            end_time_str,
-            duration_str,
-            location_str,
-            active_field,
-            field_pristine,
-            ..
-        } => {
-            let area = centered_rect(60, 52, f.area());
+            let area = centered(f.area(), 84, lines.len() as u16 + 2);
             f.render_widget(Clear, area);
-
-            let block = Block::default()
-                .title(" Edit Event ")
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow));
-
-            let field_style = |idx: usize| {
-                if *active_field == idx {
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::White)
-                }
-            };
-
-            let value_style = |idx: usize, val: &str| {
-                if *active_field == idx {
-                    if *field_pristine && !val.is_empty() {
-                        Style::default().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                    }
-                } else {
-                    Style::default().fg(Color::White)
-                }
-            };
-
+            f.render_widget(
+                Paragraph::new(lines).block(modal_block(" Help & Keybindings ", Color::Yellow)),
+                area,
+            );
+        }
+        Modal::ConfirmDelete { title, id } => {
+            let calendar = app
+                .store
+                .config
+                .calendar(&id.calendar_id)
+                .map_or(id.calendar_id.as_str(), |c| c.name.as_str());
             let lines = vec![
-                Line::from(vec![
-                    Span::styled("Title:      ", field_style(0)),
-                    Span::raw("[ "),
-                    Span::styled(title, value_style(0, title)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("Date:       ", field_style(1)),
-                    Span::raw("[ "),
-                    Span::styled(date_str, value_style(1, date_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("Start Time: ", field_style(2)),
-                    Span::raw("[ "),
-                    Span::styled(time_str, value_style(2, time_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("End Time:   ", field_style(3)),
-                    Span::raw("[ "),
-                    Span::styled(end_time_str, value_style(3, end_time_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("Duration:   ", field_style(4)),
-                    Span::raw("[ "),
-                    Span::styled(duration_str, value_style(4, duration_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(vec![
-                    Span::styled("Location:   ", field_style(5)),
-                    Span::raw("[ "),
-                    Span::styled(location_str, value_style(5, location_str)),
-                    Span::raw(" ]"),
-                ]),
-                Line::from(""),
+                Line::from("Delete this event?"),
+                Line::from(Span::styled(format!("\"{}\"", title), bold(Color::Yellow))),
                 Line::from(Span::styled(
-                    "[Tab] Next field   [Enter] Save Changes   [Esc] Cancel",
+                    format!("Calendar: {}", calendar),
                     Style::default().fg(Color::DarkGray),
                 )),
+                Line::from(""),
+                Line::from("[y/Enter] Delete    [n/Esc] Cancel"),
             ];
-
-            let p = Paragraph::new(lines).block(block);
-            f.render_widget(p, area);
-        }
-        ModalState::Search {
-            query,
-            selected_index,
-        } => {
-            let area = centered_rect(60, 50, f.area());
+            let area = centered(f.area(), 60, 7);
             f.render_widget(Clear, area);
-
-            let block = Block::default()
-                .title(" Search Events ")
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan));
-
+            f.render_widget(
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: true })
+                    .block(modal_block(" Confirm Deletion ", Color::Red)),
+                area,
+            );
+        }
+        Modal::Form(form) => render_form(f, app, form),
+        Modal::Search { query, selected } => {
+            let area = centered(f.area(), 90, 16);
+            f.render_widget(Clear, area);
             let mut lines = vec![
                 Line::from(vec![
-                    Span::styled("Search: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                    Span::styled("Search: ", bold(Color::Yellow)),
                     Span::raw(query.clone()),
                     Span::styled("█", Style::default().fg(Color::DarkGray)),
                 ]),
                 Line::from(Span::styled(
-                    "─".repeat((area.width as usize).saturating_sub(4)),
+                    "─".repeat(area.width.saturating_sub(4) as usize),
                     Style::default().fg(Color::DarkGray),
                 )),
             ];
-
-            let matches = app.store.index.search(query);
-            let max_visible = (area.height as usize).saturating_sub(6).clamp(1, 12);
-
-            if matches.is_empty() {
+            let results = app.search_results(query);
+            let shown = area.height.saturating_sub(6) as usize;
+            let selected = (*selected).min(results.len().saturating_sub(1));
+            let first = selected.saturating_sub(shown.saturating_sub(1));
+            if results.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    "  No matching events found.",
+                    "  No matching events.",
                     Style::default().fg(Color::DarkGray),
                 )));
-            } else {
-                let sel = (*selected_index).min(matches.len() - 1);
-                let window_start = sel.saturating_sub(max_visible / 2).min(matches.len().saturating_sub(max_visible));
-                let window_end = (window_start + max_visible).min(matches.len());
-
-                for (i, ev) in matches.iter().enumerate().take(window_end).skip(window_start) {
-                    let is_sel = i == sel;
-                    let cursor = if is_sel { "> " } else { "  " };
-                    let style = if is_sel {
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(Color::White)
-                    };
-                    lines.push(Line::from(vec![
-                        Span::styled(cursor, style),
-                        Span::styled(
-                            format!("{:<10} {:<5} ", ev.start.format("%Y-%m-%d"), ev.start.format("%H:%M")),
-                            Style::default().fg(Color::DarkGray),
-                        ),
-                        Span::styled(ev.clean_summary(), style),
-                    ]));
-                }
             }
-
+            for (i, ev) in results.iter().enumerate().skip(first).take(shown) {
+                let style = if i == selected {
+                    bold(Color::Yellow)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(if i == selected { "> " } else { "  " }, style),
+                    Span::styled(
+                        format!("{} ", ev.start.format("%Y-%m-%d %H:%M")),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                    Span::styled(ev.clean_summary(), style),
+                    Span::styled(
+                        format!("  [{}]", ev.calendar_id),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ]));
+            }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                "[↑/↓] Navigate   [Enter] Jump to Event   [Esc] Close",
+                format!(
+                    "{} result(s)   [↑/↓] Select   [Enter] Jump   [Esc] Close",
+                    results.len()
+                ),
                 Style::default().fg(Color::DarkGray),
             )));
-
-            let p = Paragraph::new(lines).block(block);
-            f.render_widget(p, area);
+            f.render_widget(
+                Paragraph::new(lines).block(modal_block(" Search Events ", Color::Cyan)),
+                area,
+            );
         }
     }
 }
 
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(popup_layout[1])[1]
+fn render_form(f: &mut Frame, app: &App, form: &EventForm) {
+    let color = match form.kind {
+        super::form::FormKind::Add => Color::Cyan,
+        super::form::FormKind::Edit(_) => Color::Yellow,
+        super::form::FormKind::Duplicate(_) => Color::Magenta,
+    };
+    let area = centered(f.area(), 64, FIELDS as u16 + 6);
+    f.render_widget(Clear, area);
+    let mut lines: Vec<Line> = (0..FIELDS)
+        .map(|i| {
+            let active = i == form.active;
+            let label_style = if active {
+                bold(Color::Yellow)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            let value_style = match (active, form.pristine && !form.fields[i].is_empty()) {
+                (true, true) => Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+                (true, false) => bold(Color::Yellow),
+                _ => Style::default().fg(Color::White),
+            };
+            let mut spans = vec![
+                Span::styled(format!("{:<12}", format!("{}:", LABELS[i])), label_style),
+                Span::raw("[ "),
+                Span::styled(form.fields[i].clone(), value_style),
+                Span::raw(" ]"),
+            ];
+            if i == super::form::CALENDAR
+                && let Some(cal) = app.store.config.find_calendar(&form.fields[i])
+            {
+                spans.push(Span::styled(
+                    format!("  {}", cal.name),
+                    Style::default().fg(super::views::parse_color(&cal.color)),
+                ));
+            }
+            Line::from(spans)
+        })
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(match &form.error {
+        Some(e) => Line::from(Span::styled(format!("✗ {}", e), bold(Color::Red))),
+        None => Line::from(""),
+    });
+    lines.push(Line::from(Span::styled(
+        "[Tab] Next field  [←/→] Calendar  [Enter] Save  [Esc] Cancel",
+        Style::default().fg(Color::DarkGray),
+    )));
+    f.render_widget(
+        Paragraph::new(lines).block(modal_block(form.heading(), color)),
+        area,
+    );
 }

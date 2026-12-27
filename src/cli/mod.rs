@@ -1,24 +1,308 @@
+//! Headless command line (AGENTS.md §3.3): argument parsing and every
+//! command that runs without entering the TUI.
+
 pub mod parser;
 pub mod stdout;
 
-use crate::config::{CalendarConfig, Config};
-use crate::store::{Event, Store};
-use anyhow::{Context, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Utc};
-use parser::{parse_duration, parse_natural_event, parse_time};
-pub use stdout::StdoutPrinter;
-use uuid::Uuid;
+use crate::config::{CalendarKind, Config};
+use crate::paths::Paths;
+use crate::store::{Event, Store, query};
+use crate::sync::{self, CalendarReport, caldav, oauth, secrets};
+use anyhow::{Context, Result, bail};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike};
+use clap::{Parser, Subcommand, ValueEnum};
+use std::io::{BufRead, Write};
+
+const HELP_EXAMPLES: &str = "\
+EXAMPLES:
+  1. Interactive TUI Mode:
+    rescal                                Launch the full interactive TUI (Week view)
+    c                                     Short alias (alias c=rescal)
+
+  2. Fast Schedule Inspection (CLI):
+    rescal -t, --today                    Print today's schedule and exit (<10ms)
+    rescal -w, --week                     Print this week's schedule (Monday to Sunday)
+    rescal -work                          Print today's schedule of the \"work\" calendar
+    rescal -work -w                       Print this week of the \"work\" calendar
+    rescal calendars                      List calendars, their type and event counts
+
+  3. Quick Natural Language Event Creation (quotes optional):
+    rescal Team Standup tomorrow at 10am
+    rescal Sprint Planning next monday at 10
+    rescal Gym workout last sat at 17
+    rescal Hangout with Alex last sat 2030-0120
+    rescal Client call next mon 1430 for 1h
+    rescal Doctor appointment next mon 14:30 45m
+    rescal -work Architecture Review tomorrow at 14:00
+
+  4. Explicit Flag Event Creation (add, quotes optional):
+    rescal add Quarterly Planning -d 2026-09-10 -t 14:00 --dur 2h
+    rescal add Lunch with Alex -d tomorrow -t 12:30 --dur 1h -l Trattoria
+    rescal add Holiday -d 2026-12-24 --all-day -c personal
+
+  5. List, Search, Copy and Delete:
+    rescal list -d 2026-09-15             Events on a date
+    rescal list --from 2026-09-01 --to 2026-09-30
+    rescal search standup                 Search titles, descriptions and locations
+    rescal copy <UID> -d next mon -t 10   Duplicate an event (UID prefix is enough)
+    rescal delete <UID> [-c work]         Delete an event
+
+  6. Synchronization:
+    rescal sync / rescal reload / -r      Two-way sync with every remote calendar
+
+  7. Accounts:
+    rescal login                          Choose a provider interactively
+    rescal login google                   Google Calendar (browser login, your own OAuth client)
+    rescal login caldav cloud.example.com -u alex
+                                          Self-hosted CalDAV (Nextcloud, Radicale, Baikal, ...)
+    rescal logout [google|caldav [ACCOUNT]]
+                                          Remove stored credentials (local events untouched)
+    rescal logout --remove [--yes]        Also delete ALL local event data (never remote data)
+
+SUPPORTED DATE FORMATS:
+  Relative days:     today, tomorrow, yesterday
+  Relative weekdays: next mon, next monday, last sat, last saturday, this fri, friday
+  Specific dates:    2026-09-15, on 2026-09-15, on next monday
+
+SUPPORTED TIME FORMATS:
+  Pure hours:        17, 9, at 17, at 9 (resolves to 17:00, 09:00)
+  Compact numbers:   1730, 930 (resolves to 17:30, 09:30)
+  12-hour AM/PM:     5pm, 10am, 5:30pm (resolves to 17:00, 10:00, 17:30)
+  24-hour with PM:   17pm, 17:30pm (gracefully preserved as 17:00, 17:30)
+  Standard 24-hour:  17:30, 09:30, 9:30
+  Time ranges:       2030-0120, 20:30-01:20, 1400-1630, 8pm-2am, from 9 to 11
+  Durations:         for 2h, for 45m, for 1h30m, for 2 hours, 14:30 45m
+
+TUI KEYBINDINGS SUMMARY:
+  Views:             1: Day (3-Col)  2: Week  3: Month  4: Year
+  Navigation:        h / l: Move day       j / k: Next / prev event
+                     w / b: Next / prev week or month   t: Today
+  Event Resizing:    Ctrl+j / Ctrl+k: Increase / decrease duration by 15m
+  Event Shifting:    Shift+J / Shift+K: Slide event later / earlier by 15m
+                     Shift+H / Shift+L: Move event to previous / next day
+  Yank & Paste:      y: Yank event (enters Yank Mode for hourly movement)
+                     j / k (in Yank Mode): Move hourly   p: Paste
+  Actions:           a: Add  e: Edit  d / c: Duplicate  x: Delete
+                     r / s: Sync   /: Search   ?: Help   q: Quit";
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "rescal",
+    version,
+    about = "Ultra-fast terminal calendar (CLI + TUI) with Google Calendar and CalDAV sync",
+    after_help = HELP_EXAMPLES
+)]
+pub struct Cli {
+    /// Show today's schedule and exit
+    #[arg(short = 't', long = "today")]
+    today: bool,
+
+    /// Show this week's schedule and exit
+    #[arg(short = 'w', long = "week")]
+    week: bool,
+
+    /// Synchronize all remote calendars and exit
+    #[arg(short = 'r', long = "reload")]
+    reload: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// Natural language event to add, e.g. `Gym tomorrow at 17`
+    #[arg(trailing_var_arg = true)]
+    natural_input: Vec<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Add an event with flags or natural language
+    #[command(after_help = "\
+EXAMPLES:
+  rescal add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
+  rescal add Sprint Planning -t 10:00 --dur 45m -c work
+  rescal add Holiday -d 2026-12-24 --all-day
+  rescal add dinner with friends tomorrow at 8pm
+  rescal add -work Client Presentation -t 15:00 --dur 1h")]
+    Add {
+        /// Title, or a full natural-language description when no flags are given
+        #[arg(required = true, num_args = 1..)]
+        title: Vec<String>,
+        /// Date: YYYY-MM-DD, today, tomorrow, next mon, ... (default: today)
+        #[arg(short = 'd', long = "date")]
+        date: Option<String>,
+        /// Start time or range: 14:00, 2pm, 1730, 17, 9-11 (default: now)
+        #[arg(short = 't', long = "time")]
+        time: Option<String>,
+        /// Duration: 30m, 1h, 1h30m (default: 1h)
+        #[arg(long = "dur", alias = "duration")]
+        duration: Option<String>,
+        /// All-day event
+        #[arg(long = "all-day")]
+        all_day: bool,
+        /// Destination calendar (id or name; default: default_calendar)
+        #[arg(short = 'c', long = "calendar")]
+        calendar: Option<String>,
+        /// Location
+        #[arg(short = 'l', long = "location")]
+        location: Option<String>,
+        /// Description or notes
+        #[arg(short = 'm', long = "description")]
+        description: Option<String>,
+    },
+
+    /// List events for a date or date range
+    #[command(after_help = "\
+EXAMPLES:
+  rescal list -d 2026-09-15
+  rescal list -d tomorrow
+  rescal list --from 2026-09-01 --to 2026-09-30")]
+    List {
+        /// Date (YYYY-MM-DD or relative)
+        #[arg(short = 'd', long = "date")]
+        date: Option<String>,
+        /// Start of range
+        #[arg(long = "from")]
+        from: Option<String>,
+        /// End of range
+        #[arg(long = "to")]
+        to: Option<String>,
+        /// Words after `list` turn the command into a quick add (`c list groceries tomorrow`)
+        #[arg(trailing_var_arg = true, hide = true)]
+        extra: Vec<String>,
+    },
+
+    /// Duplicate an event by UID (a unique prefix is enough)
+    #[command(after_help = "\
+EXAMPLES:
+  rescal copy 3fa85f64
+  rescal copy 3fa85f64 -d tomorrow
+  rescal copy 3fa85f64 -d 2026-09-10 -t 14:00 -c work")]
+    Copy {
+        uid: String,
+        /// Target date (default: same date)
+        #[arg(short = 'd', long = "date", num_args = 1..)]
+        date: Vec<String>,
+        /// Target start time (default: same time)
+        #[arg(short = 't', long = "time")]
+        time: Option<String>,
+        /// Target calendar (default: same calendar)
+        #[arg(short = 'c', long = "calendar")]
+        calendar: Option<String>,
+        #[arg(trailing_var_arg = true, hide = true)]
+        extra: Vec<String>,
+    },
+
+    /// Delete an event by UID (a unique prefix is enough)
+    #[command(after_help = "\
+EXAMPLES:
+  rescal delete 3fa85f64-5717-4562-b3fc-2c963f66afa6
+  rescal delete 3fa85f64 -c work")]
+    Delete {
+        uid: String,
+        /// Only look in this calendar
+        #[arg(short = 'c', long = "calendar")]
+        calendar: Option<String>,
+        #[arg(trailing_var_arg = true, hide = true)]
+        extra: Vec<String>,
+    },
+
+    /// Search events by title, description, or location
+    Search {
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+    },
+
+    /// Two-way sync with every remote calendar (Google, CalDAV)
+    #[command(alias = "reload")]
+    Sync {
+        #[arg(trailing_var_arg = true, hide = true)]
+        extra: Vec<String>,
+    },
+
+    /// List configured calendars
+    Calendars,
+
+    /// Connect a calendar account
+    #[command(after_help = "\
+EXAMPLES:
+  rescal login
+  rescal login google
+  rescal login google --client-id 123456789.apps.googleusercontent.com
+  rescal login caldav https://cloud.example.com -u alex
+  rescal login caldav https://dav.example.com/dav/calendars/alex/ -u alex --name home
+  pass show dav | rescal login caldav dav.example.com -u alex --password-stdin")]
+    Login {
+        #[command(subcommand)]
+        provider: Option<LoginProvider>,
+        /// Google OAuth client ID (implies Google)
+        #[arg(long = "client-id")]
+        client_id: Option<String>,
+        /// Google OAuth client secret (implies Google)
+        #[arg(long = "client-secret")]
+        client_secret: Option<String>,
+    },
+
+    /// Remove stored credentials (local events are kept unless --remove)
+    #[command(after_help = "\
+EXAMPLES:
+  rescal logout                 Remove all stored credentials
+  rescal logout google
+  rescal logout caldav home
+  rescal logout --remove        Also delete ALL local events (asks first)
+  rescal logout --remove --yes")]
+    Logout {
+        /// Only this provider (default: all)
+        provider: Option<ProviderArg>,
+        /// CalDAV account id (default: all CalDAV accounts)
+        account: Option<String>,
+        /// Also delete every local event file in every calendar (never remote data)
+        #[arg(long = "remove")]
+        remove: bool,
+        /// Skip the confirmation prompt for --remove
+        #[arg(long = "yes", requires = "remove")]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum LoginProvider {
+    /// Google Calendar via browser login (OAuth loopback + PKCE)
+    Google {
+        #[arg(long = "client-id")]
+        client_id: Option<String>,
+        #[arg(long = "client-secret")]
+        client_secret: Option<String>,
+    },
+    /// Self-hosted CalDAV server (Nextcloud, Radicale, Baikal, SOGo, ...)
+    Caldav {
+        /// Server, principal, or calendar URL (https:// is assumed)
+        url: String,
+        /// Username
+        #[arg(short = 'u', long = "user")]
+        user: Option<String>,
+        /// Account id to use in config.toml (default: derived from the host)
+        #[arg(long = "name")]
+        name: Option<String>,
+        /// Read the password from stdin instead of prompting
+        #[arg(long = "password-stdin")]
+        password_stdin: bool,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum ProviderArg {
+    Google,
+    Caldav,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CalendarAction {
     ShowToday(String),
     ShowWeek(String),
-    AddEvent {
-        calendar_id: String,
-        text: String,
-    },
+    AddEvent { calendar_id: String, text: String },
 }
 
+/// Flags that must never be read as a `-<calendar>` shortcut.
 pub fn is_reserved_flag(candidate: &str) -> bool {
     matches!(
         candidate,
@@ -35,6 +319,7 @@ pub fn is_reserved_flag(candidate: &str) -> bool {
             | "date"
             | "dur"
             | "duration"
+            | "all-day"
             | "c"
             | "calendar"
             | "l"
@@ -44,839 +329,755 @@ pub fn is_reserved_flag(candidate: &str) -> bool {
             | "from"
             | "to"
             | "client-id"
-            | "caldav"
-            | "username"
+            | "client-secret"
+            | "u"
+            | "user"
+            | "name"
             | "password-stdin"
-            | "ca-cert"
-            | "sync"
+            | "remove"
+            | "yes"
     )
 }
 
-pub fn find_matching_calendar<'a>(candidate: &str, config: &'a Config) -> Option<&'a CalendarConfig> {
-    let cand_clean = candidate.trim().to_lowercase();
-    if cand_clean.is_empty() {
-        return None;
-    }
-
-    // 1. Exact match by id (case-insensitive)
-    if let Some(c) = config.calendars.iter().find(|c| c.id.to_lowercase() == cand_clean) {
-        return Some(c);
-    }
-
-    // 2. Exact match by name (case-insensitive, spaces replaced by '-' or direct)
-    if let Some(c) = config.calendars.iter().find(|c| {
-        c.name.to_lowercase() == cand_clean
-            || c.name.to_lowercase().replace(' ', "-") == cand_clean
-            || c.name.to_lowercase().replace(' ', "_") == cand_clean
-    }) {
-        return Some(c);
-    }
-
-    // 3. Prefix match if candidate has at least 2 characters
-    if cand_clean.len() >= 2 {
-        if let Some(c) = config.calendars.iter().find(|c| {
-            c.id.to_lowercase().starts_with(&cand_clean)
-        }) {
-            return Some(c);
-        }
-
-        if let Some(c) = config.calendars.iter().find(|c| {
-            c.name.to_lowercase().starts_with(&cand_clean)
-                || c.name.to_lowercase().replace(' ', "-").starts_with(&cand_clean)
-        }) {
-            return Some(c);
-        }
-    }
-
-    None
-}
-
+/// Detects `c -work [...]` and `c add -work ...` before clap parsing.
 pub fn check_calendar_shortcut(args: &[String], config: &Config) -> Option<CalendarAction> {
-    if args.len() < 2 {
+    let (flag, rest) = match args.get(1)?.as_str() {
+        "add" => (args.get(2)?, args.get(3..)?),
+        _ => (args.get(1)?, args.get(2..)?),
+    };
+    let candidate = flag.strip_prefix('-')?.trim_start_matches('-');
+    if is_reserved_flag(candidate) {
         return None;
     }
-
-    let mut cal_candidate_opt = None;
-    let mut remaining_args = Vec::new();
-
-    if args[1] == "add" {
-        if args.len() >= 3 && args[2].starts_with('-') {
-            let candidate = args[2].trim_start_matches('-');
-            if !is_reserved_flag(candidate) {
-                cal_candidate_opt = Some(candidate);
-                remaining_args = args[3..].to_vec();
-            }
-        }
-    } else if args[1].starts_with('-') {
-        let candidate = args[1].trim_start_matches('-');
-        if !is_reserved_flag(candidate) {
-            cal_candidate_opt = Some(candidate);
-            remaining_args = args[2..].to_vec();
-        }
+    let calendar_id = config.find_calendar(candidate)?.id.clone();
+    match rest {
+        [] => Some(CalendarAction::ShowToday(calendar_id)),
+        [one] if one == "-t" || one == "--today" => Some(CalendarAction::ShowToday(calendar_id)),
+        [one] if one == "-w" || one == "--week" => Some(CalendarAction::ShowWeek(calendar_id)),
+        _ => Some(CalendarAction::AddEvent {
+            calendar_id,
+            text: rest.join(" "),
+        }),
     }
-
-    let candidate = cal_candidate_opt?;
-    let matched_cal = find_matching_calendar(candidate, config)?;
-    let cal_id = matched_cal.id.clone();
-
-    if remaining_args.is_empty() {
-        return Some(CalendarAction::ShowToday(cal_id));
-    }
-
-    if remaining_args.len() == 1 {
-        let arg = remaining_args[0].as_str();
-        if arg == "-t" || arg == "--today" {
-            return Some(CalendarAction::ShowToday(cal_id));
-        }
-        if arg == "-w" || arg == "--week" {
-            return Some(CalendarAction::ShowWeek(cal_id));
-        }
-    }
-
-    let text = remaining_args.join(" ");
-    Some(CalendarAction::AddEvent {
-        calendar_id: cal_id,
-        text,
-    })
 }
 
-#[derive(Debug, Default)]
-pub struct AddEventArgs<'a> {
-    pub title: &'a str,
-    pub date: Option<NaiveDate>,
-    pub time: Option<&'a str>,
-    pub duration: Option<&'a str>,
-    pub calendar: Option<&'a str>,
-    pub location: Option<&'a str>,
-    pub description: Option<&'a str>,
-}
+/// Entry point for every invocation (`args` includes the program name).
+pub fn run(paths: Paths, args: Vec<String>) -> Result<()> {
+    let config = Config::load(&paths)?;
+    let out = &mut std::io::stdout().lock();
 
-pub struct CliRunner;
-
-impl CliRunner {
-    pub fn show_today(store: &Store) -> Result<()> {
-        let today = Local::now().date_naive();
-        let events = store.index.events_for_date(today);
-        StdoutPrinter::print_day(today, &events)
-            .context("Failed to print today's schedule to stdout")?;
-        Ok(())
+    if let Some(action) = check_calendar_shortcut(&args, &config) {
+        let mut store = Store::load(paths, config)?;
+        return match action {
+            CalendarAction::ShowToday(cal) => {
+                writeln!(out, "Calendar: {}", cal)?;
+                show_day(&store, out, Local::now().date_naive(), Some(&cal))
+            }
+            CalendarAction::ShowWeek(cal) => {
+                writeln!(out, "Calendar: {}", cal)?;
+                show_week(&store, out, Some(&cal))
+            }
+            CalendarAction::AddEvent { calendar_id, text } => {
+                add_natural(&mut store, out, Some(&calendar_id), &text)
+            }
+        };
     }
 
-    pub fn show_today_for_calendar(store: &Store, calendar_id: &str) -> Result<()> {
-        let today = Local::now().date_naive();
-        let events: Vec<&Event> = store
-            .index
-            .events_for_date(today)
-            .into_iter()
-            .filter(|e| e.calendar_id.eq_ignore_ascii_case(calendar_id))
-            .collect();
-        println!("Calendar: {}", calendar_id);
-        StdoutPrinter::print_day(today, &events)
-            .context("Failed to print today's schedule to stdout")?;
-        Ok(())
+    let cli = Cli::parse_from(&args);
+    if cli.reload {
+        return sync_command(&paths, out);
+    }
+    if cli.today || cli.week {
+        let store = Store::load(paths, config)?;
+        return if cli.today {
+            show_day(&store, out, Local::now().date_naive(), None)
+        } else {
+            show_week(&store, out, None)
+        };
     }
 
-    pub fn show_week(store: &Store) -> Result<()> {
-        let today = Local::now().date_naive();
-        // Determine Monday of the current week
-        let days_from_mon = today.weekday().num_days_from_monday();
-        let monday = today - Duration::days(days_from_mon as i64);
-
-        let mut week_events = Vec::with_capacity(7);
-        for d in 0..7 {
-            let day = monday + Duration::days(d);
-            let events = store.index.events_for_date(day);
-            week_events.push((day, events));
+    let Some(command) = cli.command else {
+        let mut store = Store::load(paths, config)?;
+        if !cli.natural_input.is_empty() {
+            return add_natural(&mut store, out, None, &cli.natural_input.join(" "));
         }
+        return crate::tui::run(store);
+    };
 
-        StdoutPrinter::print_week(monday, &week_events)
-            .context("Failed to print week's schedule to stdout")?;
-        Ok(())
-    }
-
-    pub fn show_week_for_calendar(store: &Store, calendar_id: &str) -> Result<()> {
-        let today = Local::now().date_naive();
-        let days_from_mon = today.weekday().num_days_from_monday();
-        let monday = today - Duration::days(days_from_mon as i64);
-
-        let mut week_events = Vec::with_capacity(7);
-        for d in 0..7 {
-            let day = monday + Duration::days(d);
-            let events: Vec<&Event> = store
-                .index
-                .events_for_date(day)
-                .into_iter()
-                .filter(|e| e.calendar_id.eq_ignore_ascii_case(calendar_id))
-                .collect();
-            week_events.push((day, events));
+    let mut store = Store::load(paths.clone(), config)?;
+    let fallback = |word: &str, head: &[&str], extra: &[String]| -> Option<String> {
+        (!extra.is_empty()).then(|| {
+            [
+                &[word],
+                head,
+                &extra.iter().map(String::as_str).collect::<Vec<_>>()[..],
+            ]
+            .concat()
+            .join(" ")
+        })
+    };
+    match command {
+        Command::Add {
+            title,
+            date,
+            time,
+            duration,
+            all_day,
+            calendar,
+            location,
+            description,
+        } => {
+            let title = title.join(" ");
+            if date.is_none()
+                && time.is_none()
+                && duration.is_none()
+                && !all_day
+                && location.is_none()
+                && description.is_none()
+            {
+                return add_natural(&mut store, out, calendar.as_deref(), &title);
+            }
+            add_flags(
+                &mut store,
+                out,
+                AddArgs {
+                    title: &title,
+                    date: date.as_deref(),
+                    time: time.as_deref(),
+                    duration: duration.as_deref(),
+                    all_day,
+                    calendar: calendar.as_deref(),
+                    location,
+                    description,
+                },
+            )
         }
-
-        println!("Calendar: {}", calendar_id);
-        StdoutPrinter::print_week(monday, &week_events)
-            .context("Failed to print week's schedule to stdout")?;
-        Ok(())
-    }
-
-    pub fn show_list(
-        store: &Store,
-        from_date: Option<NaiveDate>,
-        to_date: Option<NaiveDate>,
-    ) -> Result<()> {
-        let today = Local::now().date_naive();
-        let start = from_date.unwrap_or(today);
-        let end = to_date.unwrap_or(start);
-
-        if start > end {
-            anyhow::bail!("Invalid date range: --from ({}) is after --to ({})", start, end);
+        Command::List {
+            date,
+            from,
+            to,
+            extra,
+        } => {
+            if let Some(text) = fallback("list", &[], &extra) {
+                return add_natural(&mut store, out, None, &text);
+            }
+            let today = Local::now().date_naive();
+            let parse = |s: Option<String>| s.map(|s| parser::parse_date(&s, today)).transpose();
+            let date = parse(date)?;
+            let start = date.or(parse(from)?).unwrap_or(today);
+            let end = date.or(parse(to)?).unwrap_or(start);
+            if end < start {
+                bail!("--to is before --from");
+            }
+            for day in start.iter_days().take_while(|d| *d <= end) {
+                stdout::print_day(out, day, &store.index().occurrences_on(day))?;
+            }
+            Ok(())
         }
-
-        let mut cur = start;
-        while cur <= end {
-            let events = store.index.events_for_date(cur);
-            StdoutPrinter::print_day(cur, &events)?;
-            cur += Duration::days(1);
+        Command::Copy {
+            uid,
+            date,
+            time,
+            calendar,
+            extra,
+        } => {
+            if let Some(text) = fallback("copy", &[&uid], &extra) {
+                return add_natural(&mut store, out, None, &text);
+            }
+            let date = (!date.is_empty()).then(|| date.join(" "));
+            copy(
+                &mut store,
+                out,
+                &uid,
+                date.as_deref(),
+                time.as_deref(),
+                calendar.as_deref(),
+            )
         }
-        Ok(())
-    }
-
-    pub fn search(store: &Store, query: &str) -> Result<()> {
-        let matches = store.index.search(query);
-        StdoutPrinter::print_search_results(query, &matches)?;
-        Ok(())
-    }
-
-    pub fn delete_by_uid(store: &mut Store, uid: &str, cal_opt: Option<&str>) -> Result<()> {
-        let (target_uid, target_cal) = match store.index.find_by_uid_or_prefix(uid) {
-            crate::store::UidLookup::Exact(ev) | crate::store::UidLookup::UniquePrefix(ev) => (
-                ev.uid.clone(),
-                cal_opt
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| ev.calendar_id.clone()),
-            ),
-            crate::store::UidLookup::Ambiguous(matches) => {
-                println!(
-                    "Ambiguous UID prefix '{}': matches {} events. Provide a longer prefix:",
-                    uid,
-                    matches.len()
-                );
-                for ev in matches.iter().take(5) {
-                    println!("  {}  \"{}\"", ev.uid, ev.summary);
-                }
-                return Ok(());
+        Command::Delete {
+            uid,
+            calendar,
+            extra,
+        } => {
+            if let Some(text) = fallback("delete", &[&uid], &extra) {
+                return add_natural(&mut store, out, None, &text);
             }
-            crate::store::UidLookup::NotFound => (
-                uid.to_string(),
-                cal_opt
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| store.config.default_calendar.clone()),
-            ),
-        };
-
-        if let Some(ev) = store.delete_event(&target_uid, &target_cal)? {
-            println!("Deleted event: \"{}\" [UID: {}]", ev.summary, target_uid);
-        } else {
-            println!("No event found with UID: {}", uid);
+            delete(&mut store, out, &uid, calendar.as_deref())
         }
-        Ok(())
-    }
-
-    pub fn copy_by_uid(
-        store: &mut Store,
-        uid_query: &str,
-        target_date_str: Option<String>,
-        target_time_str: Option<String>,
-        target_cal: Option<&str>,
-    ) -> Result<()> {
-        let existing = match store.index.find_by_uid_or_prefix(uid_query) {
-            crate::store::UidLookup::Exact(ev) | crate::store::UidLookup::UniquePrefix(ev) => {
-                ev.clone()
+        Command::Search { query } => {
+            let q = query.join(" ");
+            Ok(stdout::print_search(
+                out,
+                &q,
+                &query::search(store.index(), &q, None),
+            )?)
+        }
+        Command::Sync { extra } => {
+            if let Some(text) = fallback("sync", &[], &extra) {
+                return add_natural(&mut store, out, None, &text);
             }
-            crate::store::UidLookup::Ambiguous(matches) => {
-                println!(
-                    "Ambiguous UID prefix '{}': matches {} events. Provide a longer prefix:",
-                    uid_query,
-                    matches.len()
-                );
-                for ev in matches.iter().take(5) {
-                    println!("  {}  \"{}\"", ev.uid, ev.summary);
-                }
-                return Ok(());
-            }
-            crate::store::UidLookup::NotFound => {
-                println!("No event found with UID matching: {}", uid_query);
-                return Ok(());
-            }
-        };
-
-        let today = Local::now().date_naive();
-        let target_date = if let Some(d_str) = target_date_str {
-            if let Ok(d) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
-                d
-            } else if let Ok(d) = parser::parse_date(&d_str, today) {
-                d
-            } else {
-                existing.start.date()
-            }
-        } else {
-            existing.start.date()
-        };
-
-        let target_time = if let Some(t_str) = target_time_str {
-            crate::cli::parser::parse_time_lenient(&t_str)
-                .unwrap_or_else(|_| existing.start.time())
-        } else {
-            existing.start.time()
-        };
-
-        let dur = existing.end - existing.start;
-        let new_start = NaiveDateTime::new(target_date, target_time);
-        let new_end = new_start + dur;
-
-        let cal_id = if let Some(input_cal) = target_cal {
-            if let Some(matched) = store.config.calendars.iter().find(|c| {
-                c.id.eq_ignore_ascii_case(input_cal)
-                    || c.name.eq_ignore_ascii_case(input_cal)
-                    || c.id.to_lowercase().starts_with(&input_cal.to_lowercase())
-                    || c.name.to_lowercase().starts_with(&input_cal.to_lowercase())
-            }) {
-                matched.id.clone()
-            } else {
-                input_cal.to_string()
-            }
-        } else {
-            existing.calendar_id.clone()
-        };
-
-        let new_uid = Uuid::new_v4().to_string();
-        let new_event = Event {
-            uid: new_uid.clone(),
-            calendar_id: cal_id.clone(),
-            summary: existing.summary.clone(),
-            description: existing.description.clone(),
-            location: existing.location.clone(),
-            start: new_start,
-            end: new_end,
-            all_day: existing.all_day,
-            rrule: existing.rrule.clone(),
-            last_modified: Some(Utc::now()),
-            created: Some(Utc::now()),
-        };
-
-        store.add_event(new_event.clone())?;
-        println!(
-            "Copied event: \"{}\" to {} {} - {} [Calendar: {}, UID: {}]",
-            new_event.summary,
-            new_event.start.format("%Y-%m-%d"),
-            new_event.start.format("%H:%M"),
-            new_event.end.format("%H:%M"),
-            new_event.calendar_id,
-            new_event.uid
-        );
-        Ok(())
-    }
-
-    pub fn add_from_natural(store: &mut Store, text: &str) -> Result<()> {
-        Self::add_from_natural_with_calendar(store, None, text)
-    }
-
-    pub fn add_from_natural_with_calendar(
-        store: &mut Store,
-        target_cal: Option<&str>,
-        text: &str,
-    ) -> Result<()> {
-        let today = Local::now().date_naive();
-        let parsed = parse_natural_event(text, today)?;
-        let uid = Uuid::new_v4().to_string();
-
-        let cal_id = if let Some(input_cal) = target_cal {
-            if let Some(matched) = store.config.calendars.iter().find(|c| {
-                c.id.eq_ignore_ascii_case(input_cal)
-                    || c.name.eq_ignore_ascii_case(input_cal)
-                    || c.id.to_lowercase().starts_with(&input_cal.to_lowercase())
-                    || c.name.to_lowercase().starts_with(&input_cal.to_lowercase())
-            }) {
-                matched.id.clone()
-            } else {
-                input_cal.to_string()
-            }
-        } else {
-            store.config.default_calendar.clone()
-        };
-
-        let event = Event {
-            uid: uid.clone(),
-            calendar_id: cal_id.clone(),
-            summary: parsed.summary,
-            description: None,
-            location: None,
-            start: parsed.start,
-            end: parsed.end,
-            all_day: false,
-            rrule: None,
-            last_modified: Some(Utc::now()),
-            created: Some(Utc::now()),
-        };
-
-        store.add_event(event.clone())?;
-
-        let sync_msg = match store
-            .config
-            .calendars
-            .iter()
-            .find(|c| c.id == cal_id)
-            .map(|c| &c.calendar_type)
-        {
-            Some(crate::config::CalendarType::Google) => " [✓ Synced to Google]",
-            Some(crate::config::CalendarType::Caldav) => " [✓ Synced to CalDAV]",
-            _ => "",
-        };
-
-        let end_display = if event.end.date() != event.start.date() {
-            format!("{} (+1d)", event.end.format("%H:%M"))
-        } else {
-            event.end.format("%H:%M").to_string()
-        };
-
-        println!(
-            "Added event: \"{}\" on {} ({} - {}) [Calendar: {}]{}",
-            event.summary,
-            event.start.format("%Y-%m-%d"),
-            event.start.format("%H:%M"),
-            end_display,
-            cal_id,
-            sync_msg
-        );
-        Ok(())
-    }
-
-    pub fn add_from_flags(store: &mut Store, args: AddEventArgs<'_>) -> Result<()> {
-        let today = Local::now().date_naive();
-        let event_date = args.date.unwrap_or(today);
-
-        let (start, end) = if let Some(t_str) = args.time {
-            if let Some((t1, t2)) = parser::parse_time_range(t_str) {
-                let start_dt = chrono::NaiveDateTime::new(event_date, t1);
-                let mut end_dt = chrono::NaiveDateTime::new(event_date, t2);
-                if end_dt <= start_dt {
-                    end_dt += Duration::days(1);
-                }
-                (start_dt, end_dt)
-            } else {
-                let t = parse_time(t_str)?;
-                let dur = if let Some(dur_str) = args.duration {
-                    parse_duration(dur_str)?
-                } else {
-                    Duration::hours(1)
-                };
-                let start_dt = chrono::NaiveDateTime::new(event_date, t);
-                let end_dt = start_dt + dur;
-                (start_dt, end_dt)
-            }
-        } else {
-            let dur = if let Some(dur_str) = args.duration {
-                parse_duration(dur_str)?
-            } else {
-                Duration::hours(1)
+            sync_command(&paths, out)
+        }
+        Command::Calendars => {
+            let index = store.index();
+            let counts = |id: &str| index.objects().filter(|o| o.calendar_id == id).count();
+            Ok(stdout::print_calendars(
+                out,
+                &store.config.calendars,
+                &store.config.default_calendar,
+                counts,
+            )?)
+        }
+        Command::Login {
+            provider,
+            client_id,
+            client_secret,
+        } => {
+            let provider = match provider {
+                Some(p) => p,
+                None if client_id.is_some() || client_secret.is_some() => LoginProvider::Google {
+                    client_id,
+                    client_secret,
+                },
+                None => choose_provider(out, &mut std::io::stdin().lock())?,
             };
-            let start_dt = chrono::NaiveDateTime::new(event_date, Local::now().time());
-            let end_dt = start_dt + dur;
-            (start_dt, end_dt)
-        };
-        let uid = Uuid::new_v4().to_string();
+            login(&paths, &mut store.config, out, provider)
+        }
+        Command::Logout {
+            provider,
+            account,
+            remove,
+            yes,
+        } => logout(&paths, out, provider, account.as_deref(), remove, yes),
+    }
+}
 
-        let cal_id = if let Some(input_cal) = args.calendar {
-            if let Some(matched) = store.config.calendars.iter().find(|c| {
-                c.id.eq_ignore_ascii_case(input_cal)
-                    || c.name.eq_ignore_ascii_case(input_cal)
-            }) {
-                matched.id.clone()
-            } else {
-                input_cal.to_string()
+fn show_day(
+    store: &Store,
+    out: &mut impl Write,
+    date: NaiveDate,
+    calendar: Option<&str>,
+) -> Result<()> {
+    let occ: Vec<_> = store
+        .index()
+        .occurrences_on(date)
+        .into_iter()
+        .filter(|o| calendar.is_none_or(|c| o.event.calendar_id.eq_ignore_ascii_case(c)))
+        .collect();
+    Ok(stdout::print_day(out, date, &occ)?)
+}
+
+fn show_week(store: &Store, out: &mut impl Write, calendar: Option<&str>) -> Result<()> {
+    let today = Local::now().date_naive();
+    let monday = today - Duration::days(today.weekday().num_days_from_monday().into());
+    let days: Vec<_> = (0..7)
+        .map(|i| {
+            let day = monday + Duration::days(i);
+            let occ = store
+                .index()
+                .occurrences_on(day)
+                .into_iter()
+                .filter(|o| calendar.is_none_or(|c| o.event.calendar_id.eq_ignore_ascii_case(c)))
+                .collect();
+            (day, occ)
+        })
+        .collect();
+    Ok(stdout::print_week(out, monday, &days)?)
+}
+
+/// Uploads a change to a remote calendar right away. Failures are not
+/// fatal: the change stays local and goes out with the next sync.
+fn push_note(store: &Store, calendar_id: &str) -> String {
+    let Some(cal) = store.config.calendar(calendar_id) else {
+        return String::new();
+    };
+    let provider = match cal.kind {
+        CalendarKind::Local => return String::new(),
+        CalendarKind::Google => "Google",
+        CalendarKind::Caldav => "CalDAV",
+    };
+    match sync::push_calendar(&store.paths, calendar_id) {
+        Ok(Some(o)) if o.errors.is_empty() => format!(" [✓ Synced to {}]", provider),
+        Ok(Some(o)) => format!(" [! {} sync: {}]", provider, o.errors[0]),
+        Ok(None) => String::new(),
+        Err(e) => format!(" [offline: will sync later — {:#}]", e),
+    }
+}
+
+fn describe(event: &Event) -> String {
+    let time = if event.all_day {
+        "all day".to_string()
+    } else {
+        crate::store::Occurrence {
+            event,
+            start: event.start,
+            end: event.end,
+        }
+        .time_range()
+    };
+    format!(
+        "\"{}\" on {} ({})",
+        event.summary,
+        event.start.format("%Y-%m-%d"),
+        time
+    )
+}
+
+fn add_natural(
+    store: &mut Store,
+    out: &mut impl Write,
+    calendar: Option<&str>,
+    text: &str,
+) -> Result<()> {
+    let parsed = parser::parse_natural_event(text, Local::now().date_naive())?;
+    let calendar_id = store.config.resolve_calendar(calendar)?;
+    let event = Event::new(&calendar_id, parsed.summary, parsed.start, parsed.end);
+    finish_add(store, out, event)
+}
+
+fn finish_add(store: &mut Store, out: &mut impl Write, event: Event) -> Result<()> {
+    let calendar_id = event.calendar_id.clone();
+    let summary = describe(&event);
+    let id = store.add(event)?;
+    let note = push_note(store, &calendar_id);
+    writeln!(
+        out,
+        "Added event: {} [Calendar: {}, UID: {}]{}",
+        summary, calendar_id, id.uid, note
+    )?;
+    Ok(())
+}
+
+struct AddArgs<'a> {
+    title: &'a str,
+    date: Option<&'a str>,
+    time: Option<&'a str>,
+    duration: Option<&'a str>,
+    all_day: bool,
+    calendar: Option<&'a str>,
+    location: Option<String>,
+    description: Option<String>,
+}
+
+fn now_minute() -> NaiveTime {
+    let now = Local::now().time();
+    NaiveTime::from_hms_opt(now.hour(), now.minute(), 0).unwrap_or(now)
+}
+
+fn add_flags(store: &mut Store, out: &mut impl Write, args: AddArgs) -> Result<()> {
+    let today = Local::now().date_naive();
+    let date = args
+        .date
+        .map(|d| parser::parse_date(d, today))
+        .transpose()?
+        .unwrap_or(today);
+    let duration = args
+        .duration
+        .map(parser::parse_duration)
+        .transpose()?
+        .unwrap_or(Duration::hours(1));
+    if duration <= Duration::zero() && !args.all_day {
+        bail!("Duration must be positive");
+    }
+    let (start, end) = if args.all_day {
+        let start = date.and_time(NaiveTime::MIN);
+        (start, start + Duration::days(1))
+    } else {
+        match args.time {
+            Some(t) => match parser::parse_time_range(t) {
+                Some((a, b)) => parser::combine(date, a, b),
+                None => {
+                    let start = date.and_time(parser::parse_time_lenient(t)?);
+                    (start, start + duration)
+                }
+            },
+            None => {
+                let start = date.and_time(now_minute());
+                (start, start + duration)
             }
+        }
+    };
+    let mut event = Event::new(
+        store.config.resolve_calendar(args.calendar)?,
+        args.title.trim(),
+        start,
+        end,
+    );
+    event.all_day = args.all_day;
+    event.location = args.location.filter(|s| !s.trim().is_empty());
+    event.description = args.description.filter(|s| !s.trim().is_empty());
+    finish_add(store, out, event)
+}
+
+fn copy(
+    store: &mut Store,
+    out: &mut impl Write,
+    uid: &str,
+    date: Option<&str>,
+    time: Option<&str>,
+    calendar: Option<&str>,
+) -> Result<()> {
+    let id = store.find_by_uid(uid, None)?;
+    let source = store.get(&id).cloned().context("Event vanished")?;
+    let today = Local::now().date_naive();
+    let date = date
+        .map(|d| parser::parse_date(d, today))
+        .transpose()?
+        .unwrap_or(source.start.date());
+    let time = time
+        .map(parser::parse_time_lenient)
+        .transpose()?
+        .unwrap_or(source.start.time());
+    let mut copy = source.duplicate();
+    copy.move_to(date.and_time(time));
+    if let Some(c) = calendar {
+        copy.calendar_id = store.config.resolve_calendar(Some(c))?;
+    }
+    let calendar_id = copy.calendar_id.clone();
+    let summary = describe(&copy);
+    let new_id = store.add(copy)?;
+    let note = push_note(store, &calendar_id);
+    writeln!(
+        out,
+        "Copied event: {} [Calendar: {}, UID: {}]{}",
+        summary, calendar_id, new_id.uid, note
+    )?;
+    Ok(())
+}
+
+fn delete(
+    store: &mut Store,
+    out: &mut impl Write,
+    uid: &str,
+    calendar: Option<&str>,
+) -> Result<()> {
+    let calendar_id = calendar
+        .map(|c| store.config.resolve_calendar(Some(c)))
+        .transpose()?;
+    let id = store.find_by_uid(uid, calendar_id.as_deref())?;
+    match store.delete(&id)? {
+        Some(ev) => {
+            let note = push_note(store, &id.calendar_id);
+            writeln!(
+                out,
+                "Deleted event: \"{}\" [Calendar: {}, UID: {}]{}",
+                ev.summary, id.calendar_id, id.uid, note
+            )?;
+        }
+        None => writeln!(out, "No event found with UID: {}", uid)?,
+    }
+    Ok(())
+}
+
+fn print_report(out: &mut impl Write, r: &CalendarReport) {
+    let line = match &r.result {
+        Ok(o) => format!("  [✓] {} ({}): {}", r.name, r.calendar_id, o.summary()),
+        Err(e) => format!("  [✗] {} ({}): {}", r.name, r.calendar_id, e),
+    };
+    let _ = writeln!(out, "{}", line);
+    if let Ok(o) = &r.result {
+        for e in o.errors.iter().take(3) {
+            let _ = writeln!(out, "      ! {}", e);
+        }
+    }
+    let _ = out.flush();
+}
+
+fn sync_command(paths: &Paths, out: &mut impl Write) -> Result<()> {
+    writeln!(out, "Synchronizing remote calendars...")?;
+    out.flush()?;
+    let reports = sync::sync_all(paths, |r| print_report(&mut std::io::stdout(), r))?;
+    if reports.is_empty() {
+        writeln!(
+            out,
+            "No remote calendars configured. Connect one with 'rescal login'."
+        )?;
+        return Ok(());
+    }
+    let failed = reports.iter().filter(|r| r.result.is_err()).count();
+    let changes: usize = reports
+        .iter()
+        .filter_map(|r| r.result.as_ref().ok())
+        .map(|o| o.changes())
+        .sum();
+    writeln!(
+        out,
+        "Synchronization complete: {} change(s) across {} calendar(s).",
+        changes,
+        reports.len()
+    )?;
+    if failed > 0 {
+        bail!("{} calendar(s) failed to sync", failed);
+    }
+    Ok(())
+}
+
+fn choose_provider(out: &mut impl Write, input: &mut impl BufRead) -> Result<LoginProvider> {
+    writeln!(out, "Which calendar account do you want to connect?")?;
+    writeln!(out, "  [1] Google Calendar")?;
+    writeln!(
+        out,
+        "  [2] CalDAV server (Nextcloud, Radicale, Baikal, SOGo, iCloud, ...)"
+    )?;
+    write!(out, "Choice [1/2]: ")?;
+    out.flush()?;
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    match line.trim() {
+        "1" | "g" | "google" => Ok(LoginProvider::Google {
+            client_id: None,
+            client_secret: None,
+        }),
+        "2" | "c" | "caldav" => {
+            write!(out, "CalDAV server or calendar URL: ")?;
+            out.flush()?;
+            let mut url = String::new();
+            input.read_line(&mut url)?;
+            Ok(LoginProvider::Caldav {
+                url: url.trim().to_string(),
+                user: None,
+                name: None,
+                password_stdin: false,
+            })
+        }
+        other => bail!("Unknown choice '{}'", other),
+    }
+}
+
+fn login(
+    paths: &Paths,
+    config: &mut Config,
+    out: &mut impl Write,
+    provider: LoginProvider,
+) -> Result<()> {
+    match provider {
+        LoginProvider::Google {
+            client_id,
+            client_secret,
+        } => {
+            writeln!(out, "── rescal · Google Calendar login ──")?;
+            out.flush()?;
+            oauth::login(
+                paths,
+                config,
+                client_id.as_deref(),
+                client_secret.as_deref(),
+            )?;
+        }
+        LoginProvider::Caldav {
+            url,
+            user,
+            name,
+            password_stdin,
+        } => {
+            writeln!(out, "── rescal · CalDAV login ──")?;
+            out.flush()?;
+            caldav::login(
+                paths,
+                config,
+                &caldav::LoginOptions {
+                    url,
+                    username: user,
+                    account: name,
+                    password_stdin,
+                },
+            )?;
+        }
+    }
+    writeln!(out)?;
+    if let Err(e) = sync_command(paths, out) {
+        writeln!(
+            out,
+            "[!] Initial sync incomplete: {:#}. Run 'rescal sync' to retry.",
+            e
+        )?;
+    }
+    Ok(())
+}
+
+fn confirm(out: &mut impl Write, prompt: &str) -> Result<bool> {
+    write!(out, "{}", prompt)?;
+    out.flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+fn logout(
+    paths: &Paths,
+    out: &mut impl Write,
+    provider: Option<ProviderArg>,
+    account: Option<&str>,
+    remove: bool,
+    yes: bool,
+) -> Result<()> {
+    if account.is_some() && provider != Some(ProviderArg::Caldav) {
+        bail!("An account id can only be given with 'rescal logout caldav <ACCOUNT>'");
+    }
+    if remove {
+        let files = Store::all_event_files(paths)?;
+        if files.is_empty() {
+            writeln!(out, "No events to remove.")?;
         } else {
-            store.config.default_calendar.clone()
-        };
-
-        let event = Event {
-            uid: uid.clone(),
-            calendar_id: cal_id.clone(),
-            summary: args.title.to_string(),
-            description: args.description.map(|s| s.to_string()),
-            location: args.location.map(|s| s.to_string()),
-            start,
-            end,
-            all_day: false,
-            rrule: None,
-            last_modified: Some(Utc::now()),
-            created: Some(Utc::now()),
-        };
-
-        store.add_event(event.clone())?;
-
-        let sync_msg = match store
-            .config
-            .calendars
-            .iter()
-            .find(|c| c.id == cal_id)
-            .map(|c| &c.calendar_type)
-        {
-            Some(crate::config::CalendarType::Google) => " [✓ Synced to Google]",
-            Some(crate::config::CalendarType::Caldav) => " [✓ Synced to CalDAV]",
-            _ => "",
-        };
-
-        let end_display = if event.end.date() != event.start.date() {
-            format!("{} (+1d)", event.end.format("%H:%M"))
-        } else {
-            event.end.format("%H:%M").to_string()
-        };
-
-        println!(
-            "Added event: \"{}\" on {} ({} - {}) [Calendar: {}]{}",
-            event.summary,
-            event.start.format("%Y-%m-%d"),
-            event.start.format("%H:%M"),
-            end_display,
-            cal_id,
-            sync_msg
-        );
-        Ok(())
+            let prompt = format!(
+                "This will permanently delete {} event file(s) across all calendars.\n\
+                 (Nothing is deleted on Google Calendar or any CalDAV server — only the local copies.)\n\
+                 Continue? [y/N] ",
+                files.len()
+            );
+            if !yes && !confirm(out, &prompt)? {
+                writeln!(out, "Aborted — no credentials or events were removed.")?;
+                return Ok(());
+            }
+            let removed = Store::remove_all_local(paths)?;
+            writeln!(out, "[✓] Removed {} event file(s).", removed)?;
+        }
     }
 
-    pub fn login_caldav(
-        store: &mut Store,
-        server_url: &str,
-        username: Option<&str>,
-        password_stdin: bool,
-        ca_cert: Option<&str>,
-    ) -> Result<()> {
-        use std::io::{self, BufRead, Write};
-
-        println!("========================================");
-        println!("        rescal CalDAV Login");
-        println!("========================================");
-        println!();
-        println!("Connecting to CalDAV server: {}", server_url);
-
-        let stdin = io::stdin();
-        let user = match username.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            Some(u) => u,
-            None => {
-                print!("CalDAV username: ");
-                io::stdout().flush()?;
-                let mut input = String::new();
-                stdin.lock().read_line(&mut input)?;
-                let trimmed = input.trim();
-                if trimmed.is_empty() {
-                    anyhow::bail!("CalDAV username is required");
-                }
-                trimmed.to_string()
-            }
-        };
-
-        let password = if password_stdin {
-            let mut input = String::new();
-            stdin.lock().read_line(&mut input)?;
-            input.trim_end_matches(['\r', '\n']).to_string()
-        } else {
-            print!("CalDAV password for '{}': ", user);
-            io::stdout().flush()?;
-            let mut input = String::new();
-            stdin.lock().read_line(&mut input)?;
-            input.trim_end_matches(['\r', '\n']).to_string()
-        };
-        if password.is_empty() {
-            anyhow::bail!("CalDAV password cannot be empty");
+    let mut any = false;
+    if provider.is_none_or(|p| p == ProviderArg::Google) {
+        if secrets::clear_google(paths)? {
+            any = true;
+            writeln!(
+                out,
+                "[✓] Logged out of Google Calendar. Stored credentials removed."
+            )?;
+        } else if provider.is_some() {
+            writeln!(
+                out,
+                "Not logged in to Google Calendar — no stored credentials to remove."
+            )?;
         }
-
-        let collections = crate::sync::caldav::fetch_caldav_collections(
-            server_url,
-            &user,
-            &password,
-            ca_cert,
+    }
+    if provider.is_none_or(|p| p == ProviderArg::Caldav) {
+        let removed = secrets::clear_caldav(paths, account)?;
+        for id in &removed {
+            any = true;
+            writeln!(
+                out,
+                "[✓] Removed the stored password of CalDAV account '{}'.",
+                id
+            )?;
+        }
+        if removed.is_empty() && provider.is_some() {
+            writeln!(
+                out,
+                "Not logged in to {} — no stored password to remove.",
+                account.map_or("any CalDAV account".to_string(), |a| format!(
+                    "CalDAV account '{}'",
+                    a
+                ))
+            )?;
+        }
+    }
+    if any {
+        writeln!(
+            out,
+            "    Local events and config.toml are untouched. Run 'rescal login' to reconnect."
         )?;
-        if collections.is_empty() {
-            println!("[!] No VEVENT calendar collections found under {}/{}/", server_url.trim_end_matches('/'), user);
-            println!("    Check the URL, username and password (and that the server is reachable).");
-            return Ok(());
-        }
+    } else if provider.is_none() {
+        writeln!(out, "Not logged in — no stored credentials to remove.")?;
+    }
+    Ok(())
+}
 
-        let auth_service = "rescal_caldav";
-        let credential_path =
-            crate::sync::caldav::save_caldav_credential(auth_service, &password, ca_cert)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{CalendarConfig, CalendarKind};
 
-        if store.config.default_calendar == "default" {
-            store.config.calendars.retain(|c| {
-                !(c.id == "default"
-                    && c.calendar_type == crate::config::CalendarType::Local
-                    && c.url.is_none())
+    fn config() -> Config {
+        let mut c = Config::default();
+        for (id, name) in [("work", "work"), ("sport", "Sport")] {
+            c.calendars.push(CalendarConfig {
+                id: id.into(),
+                name: name.into(),
+                color: "white".into(),
+                kind: CalendarKind::Google,
+                url: Some(format!("{}@example.com", id)),
+                account: None,
+                read_only: false,
             });
         }
-
-        let palette = ["blue", "green", "yellow", "magenta", "cyan", "red", "white"];
-        for (i, col) in collections.iter().enumerate() {
-            let slug = if col.slug.trim().is_empty() {
-                "calendar".to_string()
-            } else {
-                col.slug.to_lowercase()
-            };
-            let name = col
-                .display_name
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    let mut chars = slug.chars();
-                    match chars.next() {
-                        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-                        None => "Calendar".to_string(),
-                    }
-                });
-            let url = crate::sync::caldav::absolute_collection_url(server_url, &col.href);
-            let color = palette[i % palette.len()].to_string();
-
-            if let Some(existing) = store.config.calendars.iter_mut().find(|c| {
-                c.calendar_type == crate::config::CalendarType::Caldav
-                    && (c.url.as_deref() == Some(url.as_str()) || c.id == slug)
-            }) {
-                existing.name = name;
-                existing.url = Some(url);
-                existing.user = Some(user.clone());
-                existing.auth_service = Some(auth_service.to_string());
-                if existing.color.is_empty() {
-                    existing.color = color;
-                }
-            } else {
-                store.config.calendars.push(CalendarConfig {
-                    id: slug,
-                    name,
-                    color,
-                    calendar_type: crate::config::CalendarType::Caldav,
-                    url: Some(url),
-                    user: Some(user.clone()),
-                    auth_service: Some(auth_service.to_string()),
-                    client_id: None,
-                    read_only: false,
-                });
-            }
-        }
-
-        let has_default = store
-            .config
-            .calendars
-            .iter()
-            .any(|c| c.id == store.config.default_calendar);
-        if !has_default || store.config.default_calendar == "default" {
-            let preferred = store
-                .config
-                .calendars
-                .iter()
-                .find(|c| c.id == "personal")
-                .or_else(|| {
-                    store
-                        .config
-                        .calendars
-                        .iter()
-                        .find(|c| c.calendar_type == crate::config::CalendarType::Caldav)
-                })
-                .map(|c| c.id.clone());
-            if let Some(id) = preferred {
-                store.config.default_calendar = id;
-            }
-        }
-
-        store.config.save()?;
-        store.config.ensure_dirs()?;
-
-        println!();
-        println!(" [✓] Connected to CalDAV server as '{}'", user);
-        println!(" CalDAV credentials saved securely to: {}", credential_path.display());
-        println!(" Registered {} calendar collection(s).", collections.len());
-        println!();
-        println!("Synchronizing events from CalDAV...");
-        match crate::sync::SyncEngine::sync_all(&mut store.config) {
-            Ok(count) => {
-                println!("[✓] Successfully synchronized {} events across your calendars!", count);
-            }
-            Err(e) => {
-                println!("[!] Note: Could not immediately synchronize events: {}", e);
-                println!("    You can synchronize anytime by running: rescal sync");
-            }
-        }
-        println!();
-        Ok(())
+        c
     }
 
-    pub fn login(store: &mut Store, cli_client_id: Option<&str>) -> Result<()> {
-        use std::io::{self, BufRead, Write};
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
 
-        println!("========================================");
-        println!("     rescal Google Calendar Login");
-        println!("========================================");
-        println!();
-        println!("Configuring Google Calendar synchronization...");
+    #[test]
+    fn calendar_shortcuts() {
+        let c = config();
+        assert_eq!(
+            check_calendar_shortcut(&args(&["c", "-work", "gym", "workout"]), &c),
+            Some(CalendarAction::AddEvent {
+                calendar_id: "work".into(),
+                text: "gym workout".into()
+            })
+        );
+        assert_eq!(
+            check_calendar_shortcut(
+                &args(&["c", "add", "-sport", "soccer", "tomorrow", "at", "6pm"]),
+                &c
+            ),
+            Some(CalendarAction::AddEvent {
+                calendar_id: "sport".into(),
+                text: "soccer tomorrow at 6pm".into()
+            })
+        );
+        assert_eq!(
+            check_calendar_shortcut(&args(&["c", "-work"]), &c),
+            Some(CalendarAction::ShowToday("work".into()))
+        );
+        assert_eq!(
+            check_calendar_shortcut(&args(&["c", "-work", "-w"]), &c),
+            Some(CalendarAction::ShowWeek("work".into()))
+        );
+        assert_eq!(
+            check_calendar_shortcut(&args(&["c", "--work", "-t"]), &c),
+            Some(CalendarAction::ShowToday("work".into()))
+        );
+    }
 
-        let stdin = io::stdin();
+    #[test]
+    fn reserved_flags_and_unknown_calendars_pass_through() {
+        let c = config();
+        for a in [
+            &["c", "-t"][..],
+            &["c", "-w"],
+            &["c", "--help"],
+            &["c"],
+            &["c", "Dinner tomorrow"],
+            &["c", "-nope", "x"],
+        ] {
+            assert_eq!(check_calendar_shortcut(&args(a), &c), None, "{:?}", a);
+        }
+        assert!(is_reserved_flag("reload"));
+        assert!(!is_reserved_flag("work"));
+    }
 
-        // Check if there's already a configured non-placeholder Google client_id
-        let existing_client_id = cli_client_id
-                .map(|s| s.to_string())
-                .or_else(|| {
-                    store
-                        .config
-                        .calendars
-                        .iter()
-                        .find(|c| c.calendar_type == crate::config::CalendarType::Google)
-                        .and_then(|c| c.client_id.clone())
-                        .filter(|cid| cid != crate::sync::google::DEFAULT_CLIENT_ID && !cid.trim().is_empty())
-                })
-                .or_else(|| std::env::var("GOOGLE_CLIENT_ID").ok())
-                .or_else(|| std::env::var("RESCAL_GOOGLE_CLIENT_ID").ok());
+    #[test]
+    fn provider_choice() {
+        let mut out = Vec::new();
+        assert!(matches!(
+            choose_provider(&mut out, &mut std::io::Cursor::new("1\n")).unwrap(),
+            LoginProvider::Google { .. }
+        ));
+        match choose_provider(&mut out, &mut std::io::Cursor::new("2\ndav.example.com\n")).unwrap()
+        {
+            LoginProvider::Caldav { url, .. } => assert_eq!(url, "dav.example.com"),
+            other => panic!("unexpected {:?}", other),
+        }
+        assert!(choose_provider(&mut out, &mut std::io::Cursor::new("9\n")).is_err());
+    }
 
-            let client_id = if let Some(cid) = existing_client_id {
-                println!("Using configured Google Client ID: {}", cid);
-                print!("Press Enter to keep this ID or paste a new Client ID: ");
-                io::stdout().flush()?;
-                let mut cid_input = String::new();
-                stdin.lock().read_line(&mut cid_input)?;
-                let trimmed = cid_input.trim();
-                if trimmed.is_empty() {
-                    cid
-                } else {
-                    trimmed.to_string()
-                }
-            } else {
-                println!("A Google Cloud OAuth 2.0 Client ID is required for Google Calendar sync.");
-                println!("(Create one at: https://console.cloud.google.com -> Credentials -> OAuth client ID -> Desktop app)");
-                println!();
-                print!("Enter your Google OAuth Client ID: ");
-                io::stdout().flush()?;
-                let mut cid_input = String::new();
-                stdin.lock().read_line(&mut cid_input)?;
-                let trimmed = cid_input.trim();
-                if trimmed.is_empty() {
-                    println!("[!] Note: No Client ID entered; using demo placeholder.");
-                    crate::sync::google::DEFAULT_CLIENT_ID.to_string()
-                } else {
-                    trimmed.to_string()
-                }
-            };
-
-            // Check for client_secret in existing saved tokens or env
-            let saved_secret = crate::sync::google::load_google_tokens()
-                .ok()
-                .and_then(|t| t.client_secret)
-                .or_else(|| std::env::var("GOOGLE_CLIENT_SECRET").ok())
-                .or_else(|| std::env::var("RESCAL_GOOGLE_CLIENT_SECRET").ok());
-
-            let client_secret = if let Some(sec) = saved_secret {
-                println!("Using previously saved Google Client Secret.");
-                print!("Press Enter to keep this secret or paste a new one: ");
-                io::stdout().flush()?;
-                let mut sec_input = String::new();
-                stdin.lock().read_line(&mut sec_input)?;
-                let trimmed = sec_input.trim();
-                if trimmed.is_empty() {
-                    sec
-                } else {
-                    trimmed.to_string()
-                }
-            } else {
-                print!("Enter your Google OAuth Client Secret (starts with GOCSPX-...): ");
-                io::stdout().flush()?;
-                let mut sec_input = String::new();
-                stdin.lock().read_line(&mut sec_input)?;
-                sec_input.trim().to_string()
-            };
-
-            // Update or create google calendar entry in config
-            if let Some(cal) = store
-                .config
-                .calendars
-                .iter_mut()
-                .find(|c| c.calendar_type == crate::config::CalendarType::Google)
-            {
-                cal.client_id = Some(client_id.clone());
-            } else {
-                store.config.calendars.push(crate::config::CalendarConfig {
-                    id: "google".to_string(),
-                    name: "Google Calendar".to_string(),
-                    color: "green".to_string(),
-                    calendar_type: crate::config::CalendarType::Google,
-                    url: None,
-                    user: None,
-                    auth_service: Some("rescal_google_oauth".to_string()),
-                    client_id: Some(client_id.clone()),
-                    read_only: false,
-                });
-            }
-            let _ = store.config.save();
-            let _ = store.config.ensure_dirs();
-
-            let redirect_uri = crate::sync::google::DEFAULT_REDIRECT_URI;
-
-            // Bind listener to port 8085 BEFORE opening the browser
-            let listener = match std::net::TcpListener::bind("127.0.0.1:8085") {
-                Ok(l) => l,
-                Err(e) => {
-                    println!("[!] Failed to bind to 127.0.0.1:8085: {}", e);
-                    println!("    Please make sure port 8085 is not already in use by another program.");
-                    return Err(e.into());
-                }
-            };
-
-            let auth_url = crate::sync::google::build_google_auth_url(&client_id, redirect_uri);
-
-            println!();
-            println!("Generated Google OAuth authorization link:");
-            println!("--------------------------------------------------------------------------------");
-            println!("{}", auth_url);
-            println!("--------------------------------------------------------------------------------");
-            println!();
-            println!("Opening link in your default browser to select Google account...");
-
-            match crate::sync::google::open_in_browser(&auth_url) {
-                Ok(()) => {
-                    println!("[✓] Browser opened successfully!");
-                    println!("Please select your Google account in the browser to authorize calendar sync.");
-                }
-                Err(_) => {
-                    println!("[!] Could not automatically open browser.");
-                    println!("Please copy and paste the link above into your web browser to select your account.");
-                }
-            }
-            println!();
-            println!("Listening for Google authorization callback on http://127.0.0.1:8085...");
-            println!("(If Firefox currently displays \"Unable to connect\" from a previous attempt, simply refresh that tab!)");
-            println!();
-
-            let code = crate::sync::google::listen_for_auth_code(listener)?;
-            println!("[✓] Authorization code received from browser!");
-            println!("Exchanging authorization code with Google for tokens...");
-
-            let tokens = crate::sync::google::exchange_code_for_tokens(
-                &client_id,
-                &client_secret,
-                &code,
-                redirect_uri,
-            )?;
-            let token_path = crate::sync::google::save_google_tokens(&tokens)?;
-            println!();
-            println!("================================================================================");
-            println!(" [✓] Successfully authenticated with Google Calendar!");
-            println!(" Tokens saved securely to: {}", token_path.display());
-            println!("================================================================================");
-            println!();
-            println!("Synchronizing events from Google Calendar...");
-            match crate::sync::SyncEngine::sync_all(&mut store.config) {
-                Ok(count) => {
-                    println!("[✓] Successfully synchronized {} events across your calendars!", count);
-                }
-                Err(e) => {
-                    println!("[!] Note: Could not immediately synchronize events: {}", e);
-                    println!("    You can synchronize anytime by running: rescal sync");
-                }
-            }
-            println!();
-            Ok(())
+    #[test]
+    fn cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
     }
 }

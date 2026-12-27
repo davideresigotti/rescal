@@ -1,52 +1,97 @@
 # Local Storage Specification
 
-`rescal` uses an offline-first storage layout based on standard RFC 5545 `.ics` (iCalendar) files.
+`rescal` stores events as standard RFC 5545 `.ics` files and keeps everything it needs to
+work offline on disk, following the XDG Base Directory Specification.
 
 ---
 
 ## 1. Directory Hierarchy
 
-Following the XDG Base Directory Specification:
-
 ```text
-$XDG_DATA_HOME/rescal/calendars/
-├── default/
-│   ├── 550e8400-e29b-41d4-a716-446655440000.ics
-│   ├── e3b0c442-98fc-1c14-9afb-f4c59d185180.ics
-│   └── ...
-├── work/
-│   ├── ...
-└── personal/
-    └── ...
+$XDG_CONFIG_HOME/rescal/
+└── config.toml                     # non-secret settings (see README)
+
+$XDG_DATA_HOME/rescal/
+├── calendars/
+│   ├── default/
+│   │   ├── 550e8400-e29b-41d4-a716-446655440000.ics
+│   │   └── …
+│   ├── personal/                   # e.g. a CalDAV calendar
+│   └── work/                       # e.g. a Google calendar
+├── google_credentials.json         # mode 0600
+└── caldav_credentials.json         # mode 0600
+
+$XDG_STATE_HOME/rescal/
+├── sync/<calendar_id>.json         # sync state per remote calendar
+└── sync.lock                       # held while a sync runs
 ```
 
----
-
-## 2. File Format & UID Mapping
-
-- Each event is persisted as an individual `.ics` file named `<uid>.ics`.
-- The filename corresponds exactly to the `UID` property inside the `VEVENT` component.
-- Standard RFC 5545 fields supported:
-  - `UID`: Universally Unique Identifier (UUID v4 or remote provider UID).
-  - `DTSTART`: Event start date/time (UTC or local time with TZID).
-  - `DTEND` or `DURATION`: Event end time or ISO-8601 duration (`PT1H30M`, `P2D`, etc.).
-  - `SUMMARY`: Event title.
-  - `DESCRIPTION`: Event notes/details (parameterized properties such as `DESCRIPTION;ALTREP="..."` supported).
-  - `LOCATION`: Event venue or meeting link.
-  - `RRULE`: Recurrence rules (`DAILY`, `WEEKLY` with `BYDAY`/`INTERVAL`/`COUNT`, `MONTHLY` with ordinal `BYDAY` such as `2MO`/`-1FR`, `YEARLY`).
-  - `STATUS`: `CONFIRMED`, `TENTATIVE`, `CANCELLED`.
-  - `LAST-MODIFIED`: Timestamp of the last local or remote edit.
-  - Nested `VALARM` blocks inside `VEVENT` are ignored during event property extraction and preserved intact on remote merges.
+The project was previously called **calres**. On first start, existing `calres/` directories
+under each XDG base directory are moved to `rescal/` (only if no `rescal/` directory exists
+yet), so events, credentials and sync state carry over unchanged.
 
 ---
 
-## 3. In-Memory Index & Binary Cache
+## 2. Event Files
 
-To ensure sub-10ms CLI startup and instantaneous TUI rendering:
-- `EventIndex` maintains a `HashMap<String, Event>` primary store alongside secondary indexes:
-  - `BTreeMap<NaiveDate, Vec<String>>` for non-recurring events spanning ≤ 366 days (`O(log D + K)` day/range queries, zero-allocation `count_for_date`).
-  - `HashMap<String, RecurrenceRule>` for pre-parsed recurring events.
-  - `HashSet<String>` for non-recurring events spanning > 366 days.
-- Cold disk loads scan calendar `.ics` files in parallel (when ≥ 64 files) using scoped worker threads.
-- A self-validating binary index cache is written atomically to `$XDG_CACHE_HOME/rescal/index-<hash>.bin`. It validates magic/version, local timezone signature, canonical path, and directory metadata (`mtime`, `ctime`, `len`) for every calendar subdirectory, invalidating automatically on any local mutation or sync and falling back transparently to a full `.ics` scan on any mismatch or corruption.
-- Modifications (duration change, shifting time) rewrite the corresponding file atomically and update secondary indexes in place.
+- One **calendar object** per file: a `VEVENT`, or a recurring master together with its
+  overrides (`RECURRENCE-ID`) sharing one `UID`.
+- The file name is the UID with unsafe characters replaced (`<uid>.ics`); files written by
+  other tools keep their name.
+- Files are written atomically (temporary file + rename), CRLF line endings, folded at
+  75 octets.
+- **Interpreted properties**: `UID`, `DTSTART`, `DTEND` / `DURATION`, `SUMMARY`,
+  `DESCRIPTION`, `LOCATION`, `STATUS`, `RRULE`, `EXDATE`, `RECURRENCE-ID`,
+  `LAST-MODIFIED`, `CREATED`, `DTSTAMP`.
+- **Everything else is preserved verbatim** — `VALARM`, `ATTENDEE`, `CATEGORIES`, `X-…`
+  properties, calendar-level `VTIMEZONE` — so editing an event created elsewhere never
+  loses data.
+- **Time zones**: UTC (`…Z`) and `TZID=` values are converted to the system time zone when
+  read. When written, an event keeps its original `TZID`; otherwise recurring events use
+  floating local time (keeping their wall-clock time across DST) and single events UTC.
+- Files containing several UIDs (e.g. an exported calendar dropped into a calendar
+  directory) are split into one file per UID on load. Files that cannot be parsed are
+  skipped (the TUI reports how many).
+
+---
+
+## 3. In-Memory Index
+
+`Store::load` reads all calendar directories in parallel. The `EventIndex` buckets single
+events by every date they cover and keeps recurring masters with their parsed `RRULE`, so
+"events on day X" is cheap even when the month and year views ask for every day. Events
+are identified by `(calendar_id, UID, RECURRENCE-ID)`, so the same UID in two calendars
+(e.g. holiday calendars in two languages) never collides.
+
+---
+
+## 4. Sync State
+
+`$XDG_STATE_HOME/rescal/sync/<calendar_id>.json` maps each local UID to:
+
+```json
+{ "entries": { "<uid>": { "remote_id": "<Google event id or CalDAV path>",
+                          "etag": "\"…\"", "hash": "<content fingerprint>" } } }
+```
+
+The fingerprint covers the event content but not timestamps. If the local file's
+fingerprint differs from `hash`, it was edited locally; if the server's ETag differs from
+`etag`, it changed remotely; a missing file means a local deletion. Deleting local files
+without deleting this state would therefore propagate deletions — `rescal logout --remove`
+removes both together. Removing the state alone is safe: the next sync re-matches files
+with remote events by UID.
+
+---
+
+## 5. Credentials
+
+Secrets are never stored in `config.toml`, printed, or logged. Both files are created with
+mode `0600` from the start (written to a `0600` temp file, then renamed):
+
+| File | Content |
+| --- | --- |
+| `google_credentials.json` | `client_secret`, `refresh_token`, cached `access_token`, `expires_at` |
+| `caldav_credentials.json` | `{"accounts": {"<account id>": {"password": "…"}}}` |
+
+The non-secret Google client ID and CalDAV server URLs / usernames live in `config.toml`.
+`rescal logout` deletes the files; see [SYNC_PROVIDERS.md](SYNC_PROVIDERS.md).

@@ -1,7 +1,7 @@
 # ADR 0004: Focus Remote Synchronization Exclusively on Google Calendar
 
 ## Status
-Superseded in part by [ADR 0005](0005-caldav-radicale-sync.md) (Google remains supported; CalDAV is re-added for self-hosted servers).
+Superseded by ADR 0006 (CalDAV support was added on top of a provider-agnostic sync engine).
 
 ## Context
 Initial planning included support for both CalDAV (WebDAV/RFC 4791) and Google Calendar synchronization. However, CalDAV support remained an incomplete stub that introduced unnecessary code surface, menu branching in the login CLI flow, and configuration options that are not utilized.

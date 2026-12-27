@@ -20,6 +20,10 @@ caldav_state.json
 *.local
 *.ics
 config.toml
+calendars/
+
+# Agent local backlog
+TASKS.md
 
 # System and IDE artifacts
 .DS_Store

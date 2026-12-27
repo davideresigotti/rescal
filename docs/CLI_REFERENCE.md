@@ -1,213 +1,209 @@
 # CLI Reference Manual
 
-`rescal` provides both fast headless commands for terminal scripts and prompt workflows, and an interactive TUI.
+`rescal` provides fast headless commands for scripts and prompts, and an interactive TUI.
+Headless commands never enter raw terminal mode.
 
 ---
 
-## 1. Built-in Help & Examples (`-h`, `--help`)
-
-`rescal` provides exhaustive, context-aware help directly in the terminal via `-h` or `--help`. The help output lists all available commands, options, supported time formats, and TUI keybindings alongside practical examples:
+## 1. Built-in Help (`-h`, `--help`)
 
 ```bash
-# General CLI help with examples and time formats
-rescal -h
-rescal --help
-c -h
-
-# Subcommand-specific help with examples
+rescal -h                 # commands, examples, date/time formats, TUI keys
 rescal add --help
-rescal list --help
-rescal delete --help
-rescal search --help
-rescal sync --help
 rescal login --help
+rescal login caldav --help
+rescal logout --help
 ```
 
 ---
 
 ## 2. Headless Read Commands
 
-Commands executed in headless mode do not enter raw terminal mode or write alternate screen sequences. Startup latency is guaranteed under 10ms.
-
-### Print Today's Schedule
 ```bash
-rescal -t
-rescal --today
-```
-Outputs the events scheduled for today in chronological order.
-
-### Print This Week's Schedule
-```bash
-rescal -w
-rescal --week
-```
-Outputs Monday through Sunday's schedule grouped by date.
-
-### Print Specific Date or Range
-```bash
+rescal -t | --today       # today's events in chronological order (all-day first)
+rescal -w | --week        # Monday–Sunday of the current week
+rescal -work              # today, only the calendar matching "work"
+rescal -work -w           # this week, only "work"
+rescal list -d 2026-09-08
+rescal list -d tomorrow
 rescal list --from 2026-09-01 --to 2026-09-07
-rescal list --date 2026-09-08
+rescal search standup     # matches title, location and description; prints UIDs
+rescal calendars          # id, name, type, event count, read-only flag; * = default
 ```
+
+Events that span midnight show `(+1d)` after the end time.
 
 ---
 
 ## 3. Event Creation
 
-### Natural Language Creation
-If the first positional argument is a string that does not match a subcommand, `rescal` parses it using the natural language date/time parser. **Quotation marks (`"`) are completely optional**: you can type prompts freely with or without quotes:
+### Natural Language
+If the first argument is not a subcommand, the whole line is parsed as an event.
+**Quotes are optional.**
 
 ```bash
-# Unquoted (recommended for fast terminal usage):
 rescal Team Standup tomorrow at 10am
 rescal Sprint Planning next monday at 10
 rescal Gym workout last sat at 17
 rescal Hangout with Alex last sat 2030-0120
 rescal test 2 today at 17
-rescal test 2 today 1730
-rescal test 2 today at 5pm
 rescal Doctor appointment next mon 14:30 45m
-rescal Dinner with friends last saturday at 20:00
+rescal Workshop tomorrow at 9 for 2 hours
 rescal Lunch on next monday at 12:30
-
-# Quoted also fully supported:
-rescal "Team Standup tomorrow at 10am"
 rescal "test 2" today at 17
 ```
 
-#### Supported Date & Relative Weekday Formats:
-- **Relative days**: `today`, `tomorrow`, `yesterday`
-- **Past weekdays (`last`)**: `last sat`, `last saturday`, `last mon`, `last monday`, `last fri`, etc. (resolves to the most recent previous occurrence of that day).
-- **Future weekdays (`next`)**: `next mon`, `next monday`, `next sat`, `next saturday`, `next wed`, etc. (resolves to the next upcoming occurrence of that day).
-- **Current week weekdays (`this`)**: `this fri`, `this saturday`, `this mon`.
-- **Preposition support**: Works naturally with or without `on` (e.g. `on next monday at 10`, `on last sat at 17`).
-- **Standard ISO dates**: `2026-09-15`, `on 2026-09-15`.
+Without a time the event starts at 09:00; without a duration it lasts 1 hour.
 
-#### Supported Time Formats & Ranges:
-- **Pure hour numbers**: `at 17` (17:00), `at 9` (09:00), `today 17`, `next mon 10`
-- **4-digit and 3-digit military/compact**: `1730` (17:30), `930` (09:30), `at 1730`, `last sat 1530`
-- **12h notation**: `5pm` (17:00), `10am` (10:00), `5:30pm` (17:30)
-- **24h with am/pm suffix**: `17pm` (17:00), `17:30pm` (17:30)
-- **Standard 24h format**: `17:30`, `09:00`, `9:30`
-- **Time Ranges & Midnight Crossing**:
-  - Compact format: `2030-0120` (starts 20:30, ends 01:20 next day)
-  - Colon format: `20:30-01:20` or `14:00-15:30`
-  - Preposition format: `from 2030 to 0120`, `20:30 to 01:20`, `20:30 - 01:20`
-  - 12h ranges: `8pm-2am` (ends 02:00 next day), `10am-12pm`
-  - When the end time is less than or equal to start time, `rescal` automatically rolls the end date past midnight into the following day.
-- **Quoted titles preserved**: `c "test 2" today at 17` cleanly extracts title `"test 2"` without splitting number suffixes into the time.
+#### Dates
+- **Relative days**: `today`, `tomorrow`, `yesterday`
+- **`last <weekday>`**: most recent previous occurrence (`last sat`, `last-sat`)
+- **`next <weekday>`** / bare weekday: next occurrence after today (`next mon`, `friday`)
+- **`this <weekday>`**: this week's occurrence, today included (`this fri`)
+- **ISO**: `2026-09-15`; an optional leading `on` is ignored (`on next monday`)
+
+#### Times, Ranges and Durations
+- **Hours**: `at 17`, `at 9`, `today 17` (a bare number counts as a time only after `at` or a date)
+- **Compact**: `1730`, `930`
+- **12h**: `5pm`, `10am`, `5:30pm`; `17pm` is kept as 17:00
+- **24h**: `17:30`, `9:30`
+- **Ranges**: `2030-0120`, `20:30-01:20`, `8pm-2am`, `from 2030 to 0120`, `20:30 to 01:20`;
+  an end at or before the start rolls over to the next day
+- **Durations**: `for 2h`, `for 45m`, `for 1h30m`, `for 1h30`, `for 90min`, `for 2 hours`,
+  or a duration with a unit right after a time (`14:30 45m`)
 
 ### Quick Calendar Selection (`-<calendar>`)
-Directly target any configured calendar using `-<calendar>` prefix followed by the event description:
 ```bash
-# Adds "gym workout" to the "work" calendar today:
-c -work gym workout
-
-# Adds "soccer practice" to the "sport" calendar tomorrow at 7pm:
+c -work gym workout                 # adds to "work"
 c -sport soccer practice tomorrow at 7pm
-
-# Target university calendar:
-c -university exam next monday at 9am
-
-# Also supported with explicit add subcommand:
 c add -work gym workout
-
-# View a specific calendar's schedule:
-c -work        # today's events for work
-c -work -w     # this week's events for work
 ```
-Events added to remote calendars (such as Google Calendar or CalDAV/Radicale) are pushed to the remote server automatically.
+The calendar is matched case-insensitively by id, then name (spaces may be `-`/`_`), then
+an id or name prefix of at least two letters. Unknown names are not intercepted.
 
 ### Flag-Driven Creation (`add`)
 ```bash
-rescal add [OPTIONS] <TITLE>
+rescal add [OPTIONS] <TITLE...>
 ```
+| Flag | Meaning |
+| --- | --- |
+| `-d, --date <DATE>` | `YYYY-MM-DD` or relative (`tomorrow`, `next fri`); default today |
+| `-t, --time <TIME>` | Start time (`14:00`, `2pm`, `1730`, `17`) or range (`9-11`, `20:30-01:00`); default now |
+| `--dur, --duration <DURATION>` | `30m`, `1h`, `1h30m`; default `1h` |
+| `--all-day` | All-day event |
+| `-c, --calendar <CALENDAR>` | Calendar id or name; default `default_calendar` |
+| `-l, --location <TEXT>` | Location |
+| `-m, --description <TEXT>` | Notes |
 
-#### Flags:
-- `-d, --date <YYYY-MM-DD>`: Date of the event (default: today).
-- `-t, --time <HH:MM>`: Start time (e.g., `14:00`, `2pm`).
-- `--dur, --duration <DURATION>`: Event duration, e.g., `30m`, `1h`, `1h30m` (default: `1h`).
-- `-c, --calendar <CALENDAR_ID>`: Destination calendar ID (default: default calendar in config).
-- `-l, --location <LOCATION>`: Optional location string.
-- `-m, --description <DESC>`: Optional description.
+Without any flag, `add` behaves like natural-language creation.
 
-**Examples (quotes optional):**
 ```bash
 rescal add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
 rescal add Sprint Planning -t 10:00 --dur 45m -c work
-rescal add test 2 today at 17
-rescal add -work Client Demo -t 15:00 --dur 45m
+rescal add Holiday -d 2026-12-24 --all-day
 ```
+
+Unknown calendars and read-only calendars are rejected with an error.
 
 ---
 
-## 4. Searching & Deletion
+## 4. Copy & Delete
 
-### Search Events (quotes optional)
 ```bash
-rescal search standup
-rescal search Architecture Review
+rescal copy <UID> [-d <DATE>] [-t <TIME>] [-c <CALENDAR>]
+rescal delete <UID> [-c <CALENDAR>]
 ```
-Searches across all local calendars for matching summaries, locations, and descriptions.
+A unique UID prefix is enough (ambiguous prefixes are rejected). `copy` keeps duration,
+location, notes and alarms and gives the copy a new UID.
 
-### Copy / Duplicate Event
 ```bash
-rescal copy <UID> [-d <DATE>] [-t <TIME>] [-c <CALENDAR_ID>]
-```
-Duplicates an existing event with a new UID. Optionally moves it to a different date, start time, or calendar while preserving its duration and details.
-
-**Examples:**
-```bash
-rescal copy 3fa85f64
 rescal copy 3fa85f64 -d tomorrow
-rescal copy 3fa85f64 -d 2026-09-10 -t 14:00 -c work
+rescal copy 3fa85f64 -d next mon -t 10 -c work
+rescal delete 3fa85f64
 ```
 
-### Delete Event
-```bash
-rescal delete <UID>
-```
-Permanently removes the event `.ics` file from the local calendar.
+Changes to remote calendars are uploaded right away. When offline, the command still
+succeeds locally and reports that the change will sync later.
 
 ---
 
-## 5. Calendar Authentication & Login
+## 5. Accounts: Login & Logout
 
-```bash
-rescal login
-```
-Interactively authenticates with Google Calendar: generates a secure OAuth authorization link with account selection (`prompt=select_account`) and automatically launches your default web browser to select and authorize your Google account.
+### `rescal login`
+Without arguments, asks which provider to connect.
 
-### CalDAV / Radicale Setup
+#### Google Calendar
 ```bash
-rescal login --caldav <SERVER_URL> --username <USER>
-rescal login --caldav https://calendar.example.com --username user --ca-cert /path/to/root.crt
-rescal login --caldav https://calendar.example.com --username user --password-stdin < password.txt
+rescal login google
+rescal login google --client-id 123456789.apps.googleusercontent.com
+rescal login --client-id 123456789.apps.googleusercontent.com --client-secret GOCSPX-dummy
 ```
-Discovers all VEVENT calendar collections under the user home, stores credentials in `$XDG_DATA_HOME/rescal/caldav_credentials.json` (`0600`), writes `type = "caldav"` calendar entries, and performs the initial sync. `--ca-cert` adds trust for self-signed HTTPS certificates without disabling verification.
+OAuth 2.0 loopback flow with PKCE: your browser opens Google's consent screen and the
+login finishes automatically; the URL is printed too (SSH). The listener is bound to
+`127.0.0.1` on an OS-assigned port, accepts one connection and times out after 120 seconds.
+The Client ID and secret of **your own** Desktop-app OAuth client come from the flags,
+`$GOOGLE_CLIENT_ID` / `$GOOGLE_CLIENT_SECRET` (or the `RESCAL_`-prefixed variants), or a
+prompt (Enter keeps stored values; a new Client ID requires its matching secret).
+
+#### CalDAV
+```bash
+rescal login caldav https://cloud.example.com -u alex
+rescal login caldav dav.example.com -u alex --name home
+pass show dav | rescal login caldav dav.example.com -u alex --password-stdin
+```
+| Option | Meaning |
+| --- | --- |
+| `<URL>` | Server root, principal, calendar home, or a single calendar (`https://` assumed) |
+| `-u, --user` | Username (prompted if missing) |
+| `--name` | Account id in `config.toml` (default: derived from the host name) |
+| `--password-stdin` | Read the password from stdin |
+
+The password can also come from `$RESCAL_CALDAV_PASSWORD`; otherwise it is prompted
+without echo. Calendars are discovered (RFC 6764) and registered; nothing is stored if the
+login fails. Logging in again with the same URL and user updates the password.
+A warning is printed for plain `http://` URLs that are not on localhost.
+
+Both logins finish with an initial sync.
+
+### `rescal logout`
+```bash
+rescal logout                     # all stored credentials
+rescal logout google
+rescal logout caldav              # every CalDAV account
+rescal logout caldav home         # one account
+rescal logout --remove            # also delete ALL local event files (asks y/N)
+rescal logout --remove --yes
+```
+- Credentials only; `.ics` files, `config.toml` and the calendar list stay. Running it
+  again prints a "not logged in" message.
+- `--remove` deletes every `.ics` file in every calendar **and the sync state**, after a
+  confirmation (declining aborts everything, credentials included). It never deletes
+  remote data: events are removed remotely only by an explicit delete.
 
 ---
 
-## 6. Remote Synchronization & Reload
+## 6. Synchronization
 
 ```bash
-rescal reload
-rescal sync
-rescal -r
-rescal --reload
-c reload
-c -r
+rescal sync        # also: rescal reload, rescal -r, rescal --reload
 ```
-Performs an intelligent two-way synchronization across all configured remote calendars (Google Calendar and CalDAV/Radicale) using last-modified timestamps:
-- **Pulls from Remote**: When an event was updated or created remotely more recently than locally, pulls the remote changes and updates the local `.ics` file.
-- **Pushes to Remote**: When an event was created or updated locally in `rescal` (e.g. resized with `Ctrl+j/k`, shifted with `Shift+J/K`, edited with `e`, created offline) more recently than remotely, pushes the update to the remote server.
-- **Remote Deletions**: Deletes local events when they were removed remotely.
-- **Offline Deletions**: Queues offline deletions in `$XDG_STATE_HOME/rescal/` and purges them on the remote server once online.
+Refreshes each account's calendar list (new remote calendars appear automatically), then
+reconciles every remote calendar two-way:
+
+- **Pull**: events created or changed remotely are written locally.
+- **Push**: events created, edited (e.g. moved with `Shift+J`), or deleted locally are sent.
+- **Deletions** propagate in both directions.
+- **Conflicts** (changed on both sides) keep the version with the newer `LAST-MODIFIED`.
+- **Read-only** calendars are only pulled.
+
+Each calendar prints a summary such as `↓2 ↑1 ✗1`. The command exits with an error if any
+calendar failed (for example `credentials expired — run 'rescal login google' again`).
 
 ---
 
 ## 7. Interactive Mode
 
-Running `rescal` without command arguments launches the interactive TUI:
 ```bash
 rescal
 ```
+See [KEYBINDINGS.md](KEYBINDINGS.md).

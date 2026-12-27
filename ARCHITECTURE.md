@@ -1,230 +1,236 @@
 # rescal — System Architecture & Module Specification
 
+*Companion documents: [AGENTS.md](AGENTS.md) for agent rules and workflow, [TASKS.md](TASKS.md) for the current task queue.*
+
 ## 1. System Overview & Core Behaviour
 
-`rescal` is an ultra-fast, offline-first, keyboard-driven terminal calendar (CLI + TUI) written in Rust, designed for Linux power users who work in tmux, Neovim, and the shell.
+`rescal` is an offline-first, keyboard-driven terminal calendar (CLI + TUI) written in Rust
+for Linux power users. Local RFC 5545 `.ics` files are the source of truth; Google Calendar
+and CalDAV servers are synchronized two-way in the background.
 
-### Core Capabilities:
-1. **Instantaneous CLI Execution**:
-   - Shell aliases: `c`, `cal`, `rescal`.
-   - Fast read commands (`c -t`, `c --today`, `c -w`, `c --week`, `c -work`) dump schedule data to `stdout` and exit immediately with sub-10ms startup.
-   - Fast event creation via natural language expressions or concise flags (quotes optional):
-     ```bash
-     c Dinner with friends tomorrow at 8pm
-     c add Architecture Review -d 2026-09-08 -t 14:00 --dur 1h
-     ```
-2. **Interactive TUI Mode (`c`, `rescal`)**:
-   - Four distinct views sharing a single canonical date cursor:
-     - **WEEK View (Default)**: Full-width 7-column layout (Mon–Sun) with a shared vertical hourly timeline, today highlighted, and rectangular event cards.
-     - **DAY View (3-Column Vertical)**: Displays 3 consecutive days side-by-side (Yesterday | Selected Day [Active] | Tomorrow) with full-height vertical timelines.
-     - **MONTH View**: Compact month grid with activity density indicators (dots/badges) and an interactive selected-day event preview panel.
-     - **YEAR View**: 3x4 mini-month matrix with yearly activity density and active date highlighting.
-   - **Vim Modal Ergonomics**: Navigation with `h`/`j`/`k`/`l`, `w`/`b`, `g`/`G`, `t` (today), `/` (search), `a` (add), `e` (edit), `d`/`c` (duplicate), `x` (delete), `r`/`s` (sync), and `q` (quit).
-   - **Yank & Paste Mode (`y` / `p`)**: Pressing `y` on an active event enters Yank Mode, allowing free hourly timeline movement with `j`/`k` across the entire view and `h`/`l` across days with an interactive ghost preview, and `p` to paste the duplicate event at the target day and hour.
-   - **Fast In-Place Duration Resizing**: Across all views where an event is selected, pressing `Ctrl+j` (extend downwards) or `Ctrl+k` (shrink upwards) increases or decreases event duration by 15 minutes (modifies `DTEND`, minimum duration 15m, immediately persists to local `.ics`).
-   - **Fast In-Place Event Shifting**: Pressing `Shift+J` (`J`) or `Shift+K` (`K`) moves the event earlier or later by 15 minutes; `Shift+H` (`H`) or `Shift+L` (`L`) shifts the event to the previous or next day, updating `DTSTART` and `DTEND` on disk and in the UI in real time.
-3. **Offline-First Local Storage**:
-   - Single source of truth: local standard RFC 5545 `.ics` files stored under `$XDG_DATA_HOME/rescal/calendars/<calendar-id>/`.
-   - 100% functional without an active network connection.
-4. **Remote Calendar Synchronization**:
-   - Two-way background synchronization with Google Calendar and CalDAV (Radicale).
-   - Non-blocking execution decoupled from UI and CLI rendering paths.
+### Core Capabilities
+1. **Instant headless CLI** — `c -t`, `c -w`, `c -<calendar>` print and exit in a few
+   milliseconds; natural-language and flag-based event creation; list, search, copy,
+   delete, calendars, sync, login, logout.
+2. **Interactive TUI** — Day (3 columns), Week, Month and Year views sharing one date
+   cursor; Vim keys; in-place move/resize; yank & paste; add/edit/duplicate forms.
+3. **Offline-first storage** — `$XDG_DATA_HOME/rescal/calendars/<calendar-id>/*.ics`;
+   every local operation works without network.
+4. **Two-way sync** — Google Calendar (OAuth loopback + PKCE) and CalDAV (RFC 4791 with
+   RFC 6764 discovery) behind one provider-agnostic engine.
 
 ```text
-                          ┌───────────────────────────┐
-                          │   CLI Entry (src/main.rs) │
-                          └─────────────┬─────────────┘
-                                        │
-                 ┌──────────────────────┴──────────────────────┐
-                 ▼                                             ▼
-       [Headless CLI Path]                           [Interactive TUI Path]
-       - Fast schedule (-t, -w)                      - Ratatui terminal UI
-       - Natural language add                        - 4 views (Day, Week, Month, Year)
-       - Subcommands (add, list, copy, etc.)         - In-place resizing & shifting
-       - Sync / Reload                               - Yank / Paste timeline mode
-                 │                                             │
-                 └──────────────────────┬──────────────────────┘
-                                        ▼
-                         ┌─────────────────────────────┐
-                         │   Store Engine (src/store/) │
-                         │   - In-memory EventIndex    │
-                         │   - RFC 5545 .ics parser    │
-                         │   - Recurrence & Query      │
-                         └──────────────┬──────────────┘
-                                        │
-                 ┌──────────────────────┴──────────────────────┐
-                 ▼                                             ▼
-       [Local Storage (Disk)]                        [Remote Sync (src/sync/)]
-       $XDG_DATA_HOME/rescal/calendars/              - Google Calendar API / CalDAV (Radicale)
-       └── <calendar_id>/*.ics                       - Two-way conflict resolution
+                          ┌──────────────────────────────┐
+                          │ main.rs → cli::run(args)      │
+                          └──────────────┬───────────────┘
+                 ┌───────────────────────┴───────────────────────┐
+                 ▼                                               ▼
+       [Headless CLI — cli/]                            [TUI — tui/]
+       -t / -w / -<cal> / add / list / …               4 views, forms, yank
+       login / logout / sync                           SyncWorker thread ─┐
+                 │                                               │        │
+                 └───────────────────────┬───────────────────────┘        │
+                                         ▼                                │
+                       ┌──────────────────────────────────┐               │
+                       │ store/ — local only               │               │
+                       │ Store · EventIndex · ics codec    │               │
+                       │ recurrence · search               │               │
+                       └────────────────┬─────────────────┘               │
+                                        │ .ics files                      │
+                                        ▼                                 ▼
+                       ┌──────────────────────────────────────────────────────┐
+                       │ sync/ — engine (reconcile, push_local) + SyncState    │
+                       │   ├─ google.rs + oauth.rs  (Calendar API v3)          │
+                       │   └─ caldav.rs             (WebDAV/CalDAV)            │
+                       │ http.rs (ureq) · secrets.rs (0600 files)              │
+                       └──────────────────────────────────────────────────────┘
 ```
 
 ---
 
 ## 2. Module Structure
 
-The codebase is organized under `src/` as follows:
-
 ```text
 src/
-├── lib.rs              # Library entry point exposing public modules
-├── main.rs             # Application entry point, CLI arg parsing & command dispatch
-├── config.rs           # XDG-compliant config file management (~/.config/rescal/config.toml)
-├── error.rs            # Domain-specific error types (CalendarError) via thiserror
+├── main.rs              # Thin entry: Paths::from_env() + cli::run()
+├── lib.rs               # Public modules
+├── paths.rs             # XDG resolution (Paths), atomic + 0600 file writes
+├── config.rs            # config.toml schema, calendar registry, fuzzy lookup, discovery merge
+├── error.rs             # CalendarError / ParseError (thiserror)
 ├── cli/
-│   ├── mod.rs          # CLI command runner (CliRunner), calendar shortcut resolver (-work)
-│   ├── parser.rs       # Natural language & lenient date/time parser (regex & token scanning)
-│   └── stdout.rs       # Low-overhead terminal output formatter (plain text / ANSI tables)
+│   ├── mod.rs           # clap definitions, -<calendar> shortcut, every headless command
+│   ├── parser.rs        # Natural-language dates, times, ranges, durations
+│   └── stdout.rs        # Plain-text output formats (writer-based, testable)
 ├── store/
-│   ├── mod.rs          # Store facade: coordinates cache, parallel load, index, I/O, and sync hooks
-│   ├── cache.rs        # Self-validating binary EventIndex cache ($XDG_CACHE_HOME/rescal/)
-│   ├── ics.rs          # RFC 5545 iCalendar parser/serializer, Event model, VALARM-safe merge
-│   ├── index.rs        # Secondary-indexed EventIndex (by_date BTreeMap, recurring, long_spanning)
-│   ├── query.rs        # Builder for filtering events by date range, calendar, and text query
-│   └── recurrence.rs   # RRULE recurring event expansion (daily, weekly, monthly, yearly + range)
+│   ├── mod.rs           # Store: load (parallel per calendar), add/update/delete/modify
+│   ├── event.rs         # Event, EventId, CalendarObject (one file), Occurrence
+│   ├── ics.rs           # Lossless RFC 5545 codec, TZ conversion, folding
+│   ├── index.rs         # EventIndex: per-day buckets + recurring masters
+│   ├── recurrence.rs    # RRULE (DAILY/WEEKLY/MONTHLY/YEARLY, COUNT, UNTIL, BYDAY ±n, …)
+│   └── query.rs         # Text search
 ├── sync/
-│   ├── mod.rs          # SyncEngine orchestrator: iterates calendars and delegates to providers
-│   ├── google.rs       # Google Calendar OAuth2 flow, curl-based API client, two-way sync
-│   └── caldav.rs       # CalDAV/Radicale WebDAV client, XML parser, credential/state store, two-way sync
+│   ├── mod.rs           # sync_all (discovery + reconcile per calendar), push_calendar
+│   ├── engine.rs        # RemoteCalendar trait, reconcile(), push_local()
+│   ├── state.rs         # SyncState per calendar, global SyncLock
+│   ├── http.rs          # ureq wrapper, URL helpers
+│   ├── secrets.rs       # google_credentials.json, caldav_credentials.json (0600)
+│   ├── oauth.rs         # Google loopback login, PKCE, token refresh, legacy migration
+│   ├── google.rs        # Google Calendar API provider
+│   └── caldav.rs        # CalDAV discovery, multistatus parsing, provider, login
 └── tui/
-    ├── mod.rs          # TUI lifecycle: terminal setup, alternate screen, event loop runner
-    ├── app.rs          # App state: selected_date, active view, selection, modals, sync worker
-    ├── events.rs       # Crossterm key event handling, Vim modal bindings, modal text inputs
-    ├── layout.rs       # Hourly timeline layout calculator, row sizing, dynamic time slots
-    ├── ui.rs           # Root UI renderer: tab bar, active view body, footer, modal overlays
-    └── views/
-        ├── mod.rs      # View module re-exports
-        ├── day.rs      # 3-Column vertical timeline (Yesterday | Active Day | Tomorrow)
-        ├── week.rs     # 7-Column timeline (Mon–Sun) with shared hourly axis
-        ├── month.rs    # Month calendar grid with activity dots & selected day preview
-        └── year.rs     # 12-month overview matrix with density indicators
+    ├── mod.rs           # Terminal lifecycle (ratatui::try_init / restore), event loop
+    ├── app.rs           # App state & actions, SyncWorker
+    ├── events.rs        # Key/mouse handling
+    ├── form.rs          # Add/Edit/Duplicate form with live time/duration sync
+    ├── layout.rs        # Timeline geometry, lane packing of overlapping events
+    ├── ui.rs            # Header, footer, modals
+    └── views/           # day.rs, week.rs (share timeline.rs), month.rs, year.rs
 ```
+
+**Separation of concerns.** `store` never touches the network; `sync` never touches the
+TUI. The CLI and TUI call `sync::push_calendar` after a mutation, and the sync engine
+detects what changed from file fingerprints. Providers only translate between
+`CalendarObject` and their wire format.
 
 ---
 
 ## 3. Dependencies
 
 ### Direct Rust Dependencies (`Cargo.toml`)
-- **`clap` (v4.6)**: CLI argument and subcommand parsing with derive macros.
-- **`chrono` (v0.4)**: Date, time, timezone calculations, and RFC 3339 serialization.
-- **`ratatui` (v0.30) & `crossterm` (v0.29)**: Terminal UI rendering, event polling, raw terminal mode.
-- **`serde` (v1.0) & `serde_json` (v1.0)**: JSON serialization for Google API payloads and token storage.
-- **`toml` (v1.1)**: TOML configuration parsing and serialization for `config.toml`.
-- **`uuid` (v1.26)**: RFC 4122 v4 unique identifier generation for local events.
-- **`anyhow` (v1.0)**: High-level error wrapping and context propagation.
-- **`thiserror` (v2.0)**: Strongly-typed internal library error enumerations.
-- **`dirs` (v7.0)**: Cross-platform user directory resolution (fallback for XDG).
+- **`clap`**: CLI parsing (derive).
+- **`chrono`**: dates and times. **`chrono-tz`**: resolves `TZID` parameters of events
+  created by other clients to the IANA database.
+- **`ratatui` & `crossterm`**: TUI rendering and terminal input.
+- **`serde`, `serde_json`, `toml`**: config, credentials, sync state, Google API payloads.
+- **`ureq`** (features `rustls`, `gzip`, `platform-verifier`): blocking HTTP client, no
+  async runtime. Replaced the `curl` subprocess, which exposed bearer tokens in process
+  arguments. TLS uses the operating-system trust store so private-CA homelab servers work.
+- **`roxmltree`**: small read-only XML parser for WebDAV `207 Multi-Status` responses.
+- **`rpassword`**: hidden password / client-secret prompts.
+- **`sha2`, `base64`**: PKCE challenge (RFC 7636), content fingerprints, HTTP Basic auth.
+- **`uuid`**: UIDs for new events and randomness for OAuth `state` / PKCE verifier.
+- **`webbrowser`**: opens the Google consent URL (honours `$BROWSER`).
+- **`anyhow`, `thiserror`**: error handling.
 
-### External Runtime Dependencies
-- **`curl` CLI**: Utilized as a child process in `src/sync/google.rs` and `src/sync/caldav.rs` for HTTPS OAuth/WebDAV requests, calendar listings, event creation, updates, and deletions.
-- **Filesystem (XDG Spec)**:
-  - Configuration: `$XDG_CONFIG_HOME/rescal/config.toml` (default: `~/.config/rescal/config.toml`)
-  - Calendars data: `$XDG_DATA_HOME/rescal/calendars/<calendar_id>/*.ics`
-  - Tokens: `$XDG_DATA_HOME/rescal/google_tokens.json`
-  - CalDAV credentials: `$XDG_DATA_HOME/rescal/caldav_credentials.json` (`0600`)
-  - CalDAV resource state: `$XDG_STATE_HOME/rescal/caldav_state.json`
-  - Offline state: `$XDG_STATE_HOME/rescal/pending_deletions.json`
+No system executables are required at runtime.
+
+### Filesystem (XDG)
+| Path | Content |
+| --- | --- |
+| `$XDG_CONFIG_HOME/rescal/config.toml` | Settings, calendar list, Google client ID, CalDAV URLs/usernames |
+| `$XDG_DATA_HOME/rescal/calendars/<id>/*.ics` | Events (one calendar object per file) |
+| `$XDG_DATA_HOME/rescal/google_credentials.json` | Client secret, refresh/access token (`0600`) |
+| `$XDG_DATA_HOME/rescal/caldav_credentials.json` | Password per CalDAV account (`0600`) |
+| `$XDG_STATE_HOME/rescal/sync/<id>.json` | Sync state: remote ID, ETag, fingerprint per object |
+| `$XDG_STATE_HOME/rescal/sync.lock` | Exclusive lock held during a sync |
 
 ---
 
 ## 4. Key Data Flows
 
-### Flow 1: Fast Headless Read (`rescal -t`, `rescal -w`, `rescal -work`)
+### Flow 1: Fast Headless Read (`c -t`, `c -w`, `c -work`)
 ```text
-CLI invocation
-  └─► Config::load()
-  └─► check_calendar_shortcut() [e.g. intercepts -work]
-  └─► Store::load() -> hits binary index cache (or parallel *.ics scan on miss)
-  └─► CliRunner::show_today() / show_week()
-  └─► StdoutPrinter formats output to stdout
-  └─► Process exits (< 10ms)
+cli::run
+  └─► Config::load            (creates defaults on first run)
+  └─► check_calendar_shortcut (-work → ShowToday("work"))
+  └─► Store::load             (one scoped thread per calendar directory: read + parse)
+  └─► EventIndex::occurrences_on(date)   (day buckets + recurring masters)
+  └─► stdout::print_day / print_week
 ```
 
-### Flow 2: Quick Event Creation (`rescal "Team meeting tomorrow at 10am"`)
+### Flow 2: Quick Event Creation (`c Team meeting tomorrow at 10am`)
 ```text
-CLI invocation
-  └─► parser::parse_natural_event()
-        ├─ Resolves relative date ("tomorrow", "next mon", "last sat")
-        ├─ Resolves flexible time ("10am", "17", "1730", "2030-0120")
-        └─ Extracts clean summary
-  └─► Store::add_event()
-        ├─ Generates UUID v4 UID
-        ├─ If remote calendar (Google/CalDAV): creates the remote event
-        ├─ Writes RFC 5545 .ics file with LAST-MODIFIED to disk
-        └─ Inserts into EventIndex
-  └─► Stdout confirmation message
+parser::parse_natural_event → Config::resolve_calendar → Store::add (writes <uid>.ics)
+  └─► sync::push_calendar(cal)   (remote calendars only; uploads local changes, no listing)
+        ├─ ok      → "[✓ Synced to CalDAV]"
+        └─ offline → "[offline: will sync later]" (the change is picked up by the next sync)
 ```
 
-### Flow 3: Interactive TUI Loop
+### Flow 3: TUI Loop
 ```text
-rescal (no args)
-  └─► Store::load()
-  └─► App::new(store) -> sets selected_date = today, ViewMode = Week
-  └─► TuiApp::run()
-        ├─ crossterm::terminal::enable_raw_mode() + EnterAlternateScreen
-        └─ Event Loop (event-driven redraw; 100ms poll while syncing, 250ms idle):
-              ├─ terminal.draw(render_ui)
-              │    ├─ Tab bar (Header)
-              │    ├─ Active View (Day / Week / Month / Year)
-              │    ├─ Modals (Add, Edit, Duplicate, Yank Ghost, Help, Search)
-              │    └─ Footer (Keybinding hints, sync status spinner)
-              ├─ App::check_sync_status() (polls background sync channel)
-              └─ events::handle_event()
+tui::run → App::new(store) → optional background sync (sync_on_startup)
+loop every 100ms: draw(ui::render) → events::handle_input → app.poll_sync()
+Mutations (form save, Shift+J, Ctrl+j, paste, delete) → Store → SyncWorker.submit(Push(cal))
+'r' → SyncWorker.submit(All) → on completion: Store::reload, keep selection, status line
+```
+The SyncWorker thread is spawned on first use and communicates over `std::sync::mpsc`.
+
+### Flow 4: Two-Way Reconciliation (`engine::reconcile`)
+For every remote calendar, under the global `SyncLock`:
+```text
+local   = all calendar objects in the directory (fresh from disk)
+state   = SyncState: uid → { remote_id, etag, hash }
+listing = provider.list()            (Google: window −180d…+365d with content;
+                                      CalDAV: complete, ETags only)
+fetch   = provider.fetch(changed ids) (CalDAV calendar-multiget)
+
+A. objects with history: compare fingerprint vs. hash (local changed?) and ETag vs. etag
+   (remote changed?) → push / pull / delete either side / conflict = newest LAST-MODIFIED
+B. new remote items → pull (or adopt an identical local file left by an older version)
+C. new local objects → create remotely (Google: only rescal-created UUID UIDs)
+```
+Pulls never overwrite a file that changed on disk during the sync. Read-only calendars
+never write remotely; local changes there are reverted on pull. Per-event errors are
+reported and the sync continues; authentication and network errors abort that calendar.
+
+### Flow 5: Google Login (`c login google`)
+OAuth 2.0 loopback flow (RFC 8252) with PKCE (RFC 7636): listener on `127.0.0.1:0`,
+exactly one connection, 120 s timeout, `state` validated before the token exchange, URL
+printed and opened in the browser. The client ID goes to `config.toml`; client secret and
+tokens to `google_credentials.json` (`0600`). Legacy `google_tokens.json` is migrated once.
+Access tokens are refreshed silently; a revoked refresh token surfaces as
+`CalendarError::AuthExpired` ("run `rescal login google` again").
+
+**Per-user OAuth client**: each user creates a Google Cloud **Desktop app** client; no
+secret is bundled. Leaving the consent screen in *Testing* expires refresh tokens after
+7 days — set it to *In production* (no verification needed for personal use). See
+[docs/SYNC_PROVIDERS.md](docs/SYNC_PROVIDERS.md).
+
+### Flow 6: CalDAV Login (`c login caldav <URL> -u <user>`)
+```text
+normalize URL (https:// default) → username (flag/prompt) → password
+  (--password-stdin | $RESCAL_CALDAV_PASSWORD | hidden prompt)
+discover(): PROPFIND URL → else /.well-known/caldav (redirects followed, Authorization
+  only sent to the original origin) → current-user-principal → calendar-home-set →
+  PROPFIND Depth 1 → calendars that support VEVENT (+ displayname, color, privileges)
+on success only: password → caldav_credentials.json (0600); account + calendars →
+  config.toml; initial sync
 ```
 
-### Flow 4: In-Place TUI Mutations (Shift, Resize, Yank & Paste)
-- **Duration Resize (`Ctrl+j` / `Ctrl+k`)**:
-  `App::resize_selected_duration()` ➔ `Store::resize_event_duration()` ➔ modifies `event.end` by ±15m ➔ updates `LAST-MODIFIED` ➔ rewrites `.ics` file ➔ spawns async background thread to PATCH remote provider if applicable.
-- **Event Shifting (`Shift+J` / `Shift+K` / `Shift+H` / `Shift+L`)**:
-  `App::shift_selected_time()` / `shift_selected_days()` ➔ modifies both `DTSTART` and `DTEND` by ±15m or ±1 day ➔ updates `LAST-MODIFIED` ➔ writes `.ics` file ➔ background sync.
-- **Yank & Paste (`y` / `p`)**:
-  `y` enters `YankMode` with cloned event snapshot ➔ `j`/`k` moves candidate ghost slot hourly across timeline ➔ `h`/`l` across days ➔ `p` assigns new UUID, adjusts `start`/`end`, calls `Store::add_event()`, and exits `YankMode`.
-
-### Flow 5: Two-Way Remote Synchronization (`rescal reload`, `r` / `s` key)
-```text
-rescal reload / TUI trigger_sync()
-  └─► Background thread executes SyncEngine::sync_all()
-        ├─ Process pending offline deletions from pending_deletions.json
-        ├─ Fetch remote events (Google Calendar API or ETag-first CalDAV REPORT + multiget)
-        ├─ Intelligent Diffing:
-        │    ├─ If content is identical: align LAST-MODIFIED locally without network call
-        │    ├─ If remote is cancelled: delete local .ics file
-        │    ├─ If remote_updated > local_mod + 2s: pull and overwrite local .ics
-        │    └─ If local_mod > remote_updated + 2s: PATCH (Google) or PUT (CalDAV)
-        └─ Push locally created events (UUID format) with create_remote_event()
-  └─► Sends completion signal to TUI via mpsc channel
-  └─► TUI reloads Store from disk and refreshes the display
-```
+### Flow 7: Logout (`c logout [google|caldav [ACCOUNT]] [--remove] [--yes]`)
+Deletes the selected credentials (all by default). `--remove` first asks, then deletes
+every local `.ics` file **and** the sync state directory, so the next sync re-downloads
+instead of interpreting the missing files as deletions. Nothing is deleted remotely.
 
 ---
 
 ## 5. Core Invariants & State Rules
 
-1. **Unified Date Cursor**:
-   - `App.selected_date: NaiveDate` is the single canonical source of truth for the active date.
-   - Switching between Day (`1`), Week (`2`), Month (`3`), and Year (`4`) views **never** resets or recalculates the selected date.
-2. **Local Storage Authority**:
-   - Standard RFC 5545 `.ics` files stored in `$XDG_DATA_HOME/rescal/calendars/<cal_id>/` are the primary persistent store.
-   - The application functions with 100% feature completeness completely offline.
-3. **Non-Blocking UI & Sync Decoupling**:
-   - Network operations (Google Calendar API or CalDAV) never occur on the TUI rendering thread. Background sync uses Rust worker threads communicating via `std::sync::mpsc`.
-4. **Clean Terminal Restorations**:
-   - Any panic or exit cleanly runs `disable_raw_mode()`, `LeaveAlternateScreen`, and `show_cursor()`.
+1. **Unified date cursor**: `App.selected_date` is the only date state; view switches never
+   change it.
+2. **Local storage authority**: the `.ics` files are the source of truth; the index is
+   rebuilt from them, sync state only records what was last agreed with each server.
+3. **Stable identity**: an event's local UID never changes; remote IDs live in sync state.
+4. **Non-blocking network**: network I/O only runs in headless commands or on the TUI's
+   SyncWorker thread.
+5. **Lossless editing**: unknown ICS properties/components survive edits.
+6. **Clean terminal restoration**: `ratatui::try_init` installs a panic hook; normal exit
+   and errors call `ratatui::restore`.
+7. **Silent token refresh**: only an explicit `rescal login` opens a browser.
 
 ---
 
-## 6. Identified Areas for Future Refactoring
+## 6. Planned Work & Backlog
 
-For future modular improvements and agentic workflows:
-- **Networking Abstraction**: `sync/google.rs` and `sync/caldav.rs` currently rely on invoking the system `curl` binary via `std::process::Command`. Abstracting this into a native async HTTP client (`reqwest` or `ureq`) will improve portability, connection reuse, and unit testability.
-- **Decouple Store from Remote Sync**: Currently, `Store::add_event` and `Store::update_event` have direct branching for Google Calendar and CalDAV. Moving this into an event bus or hook interface would keep `Store` purely focused on local storage.
-- **Parser Architecture**: `cli/parser.rs` is a single large parser file (~800 lines). Breaking it into distinct submodules (dates, times, time-ranges, tokens) will make grammar extensions cleaner.
+Active and queued work lives in [TASKS.md](TASKS.md).
 
 ---
 
 ## 7. Related Specifications
 
-- For exhaustive ASCII mockups and screen layouts: [docs/UI_SPECIFICATION.md](docs/UI_SPECIFICATION.md)
-- For the complete modal keybinding reference: [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md)
-- For CLI command and flag reference: [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md)
-- For storage and synchronization details: [docs/STORAGE_SPEC.md](docs/STORAGE_SPEC.md) and [docs/SYNC_PROVIDERS.md](docs/SYNC_PROVIDERS.md)
+- Screen layouts: [docs/UI_SPECIFICATION.md](docs/UI_SPECIFICATION.md)
+- Keybindings: [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md)
+- CLI reference: [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md)
+- Storage: [docs/STORAGE_SPEC.md](docs/STORAGE_SPEC.md)
+- Providers and account setup: [docs/SYNC_PROVIDERS.md](docs/SYNC_PROVIDERS.md)
+- Decisions: [docs/adr/](docs/adr/) (latest: ADR 0006)

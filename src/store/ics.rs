@@ -1,785 +1,481 @@
-use anyhow::{anyhow, Context, Result};
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+//! RFC 5545 iCalendar codec.
+//!
+//! Parsing is lossless for anything rescal does not interpret: unknown VEVENT
+//! properties and sub-components (VALARM, ATTENDEE, ...) and calendar-level
+//! components (VTIMEZONE, X-WR-*) are kept verbatim and written back, so
+//! editing an event created by another client never strips its data.
+//!
+//! Time zones: UTC (`Z`) and `TZID` values are converted to the system's local
+//! time on read. On write, an event keeps its original `TZID` when it had one;
+//! otherwise recurring series are written as floating local time (so they keep
+//! their wall-clock time across DST) and single events as UTC.
+
+use super::event::{CalendarObject, Event, file_name_for_uid};
+use anyhow::{Result, anyhow, bail};
+use chrono::{
+    DateTime, Duration, Local, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc,
+};
 use std::borrow::Cow;
-use std::fs;
-use std::path::Path;
+use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub uid: String,
-    pub calendar_id: String,
-    pub summary: String,
-    pub description: Option<String>,
-    pub location: Option<String>,
-    pub start: NaiveDateTime,
-    pub end: NaiveDateTime,
-    pub all_day: bool,
-    pub rrule: Option<String>,
-    pub last_modified: Option<DateTime<Utc>>,
-    pub created: Option<DateTime<Utc>>,
+const PRODID: &str = "-//rescal//rescal terminal calendar//EN";
+
+/// A content line `NAME;PARAM=VALUE:value`, borrowed from the document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContentLine<'a> {
+    name: &'a str,
+    /// Raw parameter section (`;TZID=Europe/Rome;VALUE=DATE`), parsed on demand.
+    params: &'a str,
+    value: &'a str,
 }
 
-impl Event {
-    pub fn new(
-        uid: String,
-        calendar_id: String,
-        summary: String,
-        start: NaiveDateTime,
-        end: NaiveDateTime,
-    ) -> Self {
-        let now = Utc::now();
-        Self {
-            uid,
-            calendar_id,
-            summary,
-            description: None,
-            location: None,
-            start,
-            end,
-            all_day: false,
-            rrule: None,
-            last_modified: Some(now),
-            created: Some(now),
-        }
-    }
-
-    pub fn touch(&mut self) {
-        self.last_modified = Some(Utc::now());
-    }
-
-    pub fn duration_minutes(&self) -> i64 {
-        (self.end - self.start).num_minutes()
-    }
-
-    /// Modify duration by delta_minutes (e.g. +15 or -15).
-    /// Enforces minimum 15 minute duration.
-    /// Returns true if changed, false if rejected due to minimum duration.
-    pub fn resize_duration(&mut self, delta_minutes: i64) -> bool {
-        let new_end = self.end + Duration::minutes(delta_minutes);
-        if (new_end - self.start).num_minutes() >= 15 {
-            self.end = new_end;
-            self.last_modified = Some(Utc::now());
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Shift event earlier or later by delta_minutes (e.g. +15 or -15),
-    /// preserving the duration.
-    pub fn shift_time(&mut self, delta_minutes: i64) {
-        let dur = self.end - self.start;
-        self.start += Duration::minutes(delta_minutes);
-        self.end = self.start + dur;
-        self.last_modified = Some(Utc::now());
-    }
-
-    /// Shift event to previous or next day by delta_days (e.g. -1 or +1),
-    /// preserving the time of day and duration.
-    pub fn shift_days(&mut self, delta_days: i64) {
-        let dur = self.end - self.start;
-        self.start += Duration::days(delta_days);
-        self.end = self.start + dur;
-        self.last_modified = Some(Utc::now());
-    }
-
-    /// Checks if this event's base (non-recurring) date span covers `target_date`.
-    #[inline]
-    pub fn occurs_on_base_span(&self, target_date: NaiveDate) -> bool {
-        let start_date = self.start.date();
-        let end_date = self.end.date();
-        if self.start == self.end {
-            start_date == target_date
-        } else if end_date > start_date
-            && self.end.time() == NaiveTime::from_hms_opt(0, 0, 0).unwrap_or_default()
-        {
-            (start_date..end_date).contains(&target_date)
-        } else {
-            start_date <= target_date && target_date <= end_date
-        }
-    }
-
-    /// Checks if this event (or its recurrence rule) occurs on `target_date`.
-    pub fn occurs_on(&self, target_date: NaiveDate) -> bool {
-        if let Some(rrule_str) = &self.rrule
-            && let Some(rule) = crate::store::recurrence::RecurrenceRule::parse(rrule_str)
-            && rule.occurs_on(self.start, target_date)
-        {
-            return true;
-        }
-        self.occurs_on_base_span(target_date)
-    }
-
-    /// Returns summary formatted as a single line with whitespace normalized.
-    pub fn clean_summary(&self) -> String {
-        Self::sanitize_single_line_spaces(&self.summary)
-    }
-
-    /// Returns location formatted as a single line, joining multiline address parts with commas.
-    pub fn clean_location(&self) -> Option<String> {
-        self.location.as_ref().and_then(|l| {
-            let s = Self::sanitize_location(l);
-            if s.is_empty() {
+impl<'a> ContentLine<'a> {
+    fn parse(line: &'a str) -> Option<Self> {
+        let mut in_quotes = false;
+        let colon = line.char_indices().find_map(|(i, c)| match c {
+            '"' => {
+                in_quotes = !in_quotes;
                 None
-            } else {
-                Some(s)
             }
+            ':' if !in_quotes => Some(i),
+            _ => None,
+        })?;
+        let head = &line[..colon];
+        let (name, params) = head.split_at(head.find(';').unwrap_or(head.len()));
+        let name = name.trim();
+        (!name.is_empty()).then_some(Self {
+            name,
+            params,
+            value: &line[colon + 1..],
         })
     }
 
-    /// Normalizes any multiline string into a single line separated by single spaces.
-    pub fn sanitize_single_line_spaces(s: &str) -> String {
-        s.lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    /// Normalizes a location (which may contain multiline address parts) into a clean comma-separated single line.
-    pub fn sanitize_location(s: &str) -> String {
-        let mut parts = Vec::new();
-        for line in s.lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                parts.push(trimmed.trim_end_matches(',').trim());
-            }
+    /// Upper-cased property name (borrowed when already upper case).
+    fn upper_name(&self) -> Cow<'a, str> {
+        if self.name.bytes().any(|b| b.is_ascii_lowercase()) {
+            Cow::Owned(self.name.to_ascii_uppercase())
+        } else {
+            Cow::Borrowed(self.name)
         }
-        parts.join(", ")
-    }
-}
-
-pub struct IcsParser;
-
-impl IcsParser {
-    pub fn parse_file(path: &Path, calendar_id: &str) -> Result<Event> {
-        let content = fs::read_to_string(path)
-            .with_context(|| format!("Failed to read .ics file at {:?}", path))?;
-        Self::parse_str(&content, calendar_id)
     }
 
-    pub fn parse_str(content: &str, calendar_id: &str) -> Result<Event> {
-        // Unfold lines as per RFC 5545: lines starting with space or tab continue previous line
-        let unfolded = unfold_lines(content);
-
-        let mut uid = None;
-        let mut summary = String::new();
-        let mut description = None;
-        let mut location = None;
-        let mut start = None;
-        let mut end = None;
-        let mut ics_duration: Option<Duration> = None;
-        let mut all_day = false;
-        let mut rrule = None;
-        let mut last_modified = None;
-        let mut created = None;
-        let mut dtstamp = None;
-
-        let mut in_vevent = false;
-        let mut nested_depth: usize = 0;
-
-        for line in unfolded.lines() {
-            let line = line.trim();
-            if line.len() >= 6 && line[..6].eq_ignore_ascii_case("BEGIN:") {
-                if !in_vevent && line[6..].eq_ignore_ascii_case("VEVENT") {
-                    in_vevent = true;
-                } else if in_vevent {
-                    nested_depth += 1;
-                }
-                continue;
-            }
-            if line.len() >= 4 && line[..4].eq_ignore_ascii_case("END:") {
-                if in_vevent {
-                    if nested_depth > 0 {
-                        nested_depth -= 1;
-                    } else if line[4..].eq_ignore_ascii_case("VEVENT") {
-                        break;
-                    }
-                }
-                continue;
-            }
-
-            if in_vevent
-                && nested_depth == 0
-                && let Some((key, val)) = split_prop(line)
-            {
-                let prop_name = key.split(';').next().unwrap_or(key);
-                if prop_name.eq_ignore_ascii_case("UID") {
-                    uid = Some(val.to_string());
-                } else if prop_name.eq_ignore_ascii_case("SUMMARY") {
-                    summary = unescape_ics_text(val);
-                } else if prop_name.eq_ignore_ascii_case("DESCRIPTION") {
-                    description = Some(unescape_ics_text(val));
-                } else if prop_name.eq_ignore_ascii_case("LOCATION") {
-                    location = Some(unescape_ics_text(val));
-                } else if prop_name.eq_ignore_ascii_case("RRULE") {
-                    rrule = Some(val.to_string());
-                } else if prop_name.eq_ignore_ascii_case("DURATION") {
-                    ics_duration = parse_ics_duration(val);
-                } else if prop_name.eq_ignore_ascii_case("LAST-MODIFIED") {
-                    last_modified = parse_ics_utc_datetime(val);
-                } else if prop_name.eq_ignore_ascii_case("CREATED") {
-                    created = parse_ics_utc_datetime(val);
-                } else if prop_name.eq_ignore_ascii_case("DTSTAMP") {
-                    dtstamp = parse_ics_utc_datetime(val);
-                } else if prop_name.eq_ignore_ascii_case("DTSTART") {
-                    let (dt, is_all_day) = parse_ics_datetime(val, key)?;
-                    start = Some(dt);
-                    all_day = is_all_day;
-                } else if prop_name.eq_ignore_ascii_case("DTEND") {
-                    let (dt, _) = parse_ics_datetime(val, key)?;
-                    end = Some(dt);
-                }
-            }
-        }
-
-        let uid = uid.ok_or_else(|| anyhow!("VEVENT missing UID"))?;
-        let start = start.ok_or_else(|| anyhow!("VEVENT missing DTSTART"))?;
-        let end = end
-            .or_else(|| ics_duration.map(|d| start + d))
-            .unwrap_or_else(|| {
-                if all_day {
-                    start + Duration::days(1)
-                } else {
-                    start + Duration::hours(1)
-                }
-            });
-
-        let last_modified = last_modified.or(dtstamp).or(created);
-
-        Ok(Event {
-            uid,
-            calendar_id: calendar_id.to_string(),
-            summary: if summary.is_empty() {
-                "Untitled Event".to_string()
-            } else {
-                summary
-            },
-            description,
-            location,
-            start,
-            end,
-            all_day,
-            rrule,
-            last_modified,
-            created,
+    fn param(&self, key: &str) -> Option<&'a str> {
+        split_unquoted(self.params, ';').into_iter().find_map(|p| {
+            let (k, v) = p.split_once('=')?;
+            k.trim()
+                .eq_ignore_ascii_case(key)
+                .then(|| v.trim().trim_matches('"'))
         })
     }
-
-    pub fn serialize_to_ics(event: &Event) -> String {
-        let now_utc = Utc::now();
-        let dtstamp = event.last_modified.unwrap_or(now_utc).format("%Y%m%dT%H%M%SZ").to_string();
-        let last_mod_line = if let Some(lm) = event.last_modified {
-            format!("LAST-MODIFIED:{}\r\n", lm.format("%Y%m%dT%H%M%SZ"))
-        } else {
-            format!("LAST-MODIFIED:{}\r\n", dtstamp)
-        };
-        let created_line = if let Some(c) = event.created {
-            format!("CREATED:{}\r\n", c.format("%Y%m%dT%H%M%SZ"))
-        } else {
-            format!("CREATED:{}\r\n", dtstamp)
-        };
-
-        let dtstart = if event.all_day {
-            format!("DTSTART;VALUE=DATE:{}", event.start.format("%Y%m%d"))
-        } else {
-            format!("DTSTART:{}", event.start.format("%Y%m%dT%H%M%S"))
-        };
-
-        let dtend = if event.all_day {
-            format!("DTEND;VALUE=DATE:{}", event.end.format("%Y%m%d"))
-        } else {
-            format!("DTEND:{}", event.end.format("%Y%m%dT%H%M%S"))
-        };
-
-        let summary_escaped = escape_ics_text(&event.summary);
-        let desc_line = event
-            .description
-            .as_ref()
-            .map(|d| format!("DESCRIPTION:{}\r\n", escape_ics_text(d)))
-            .unwrap_or_default();
-        let loc_line = event
-            .location
-            .as_ref()
-            .map(|l| format!("LOCATION:{}\r\n", escape_ics_text(l)))
-            .unwrap_or_default();
-        let rrule_line = event
-            .rrule
-            .as_ref()
-            .map(|r| format!("RRULE:{}\r\n", r))
-            .unwrap_or_default();
-
-        format!(
-            "BEGIN:VCALENDAR\r\n\
-             VERSION:2.0\r\n\
-             PRODID:-//rescal//rescal terminal calendar//EN\r\n\
-             BEGIN:VEVENT\r\n\
-             UID:{}\r\n\
-             DTSTAMP:{}\r\n\
-             {}{}\
-             {}\r\n\
-             {}\r\n\
-             SUMMARY:{}\r\n\
-             {}{}{}\
-             STATUS:CONFIRMED\r\n\
-             END:VEVENT\r\n\
-             END:VCALENDAR\r\n",
-            event.uid, dtstamp, created_line, last_mod_line, dtstart, dtend, summary_escaped, desc_line, loc_line, rrule_line
-        )
-    }
-
-    /// Serializes an event for CalDAV uploads, converting local wall-clock times to UTC `Z`
-    /// so remote servers store an unambiguous instant.
-    pub fn serialize_to_ics_utc(event: &Event) -> String {
-        let now_utc = Utc::now();
-        let dtstamp = event.last_modified.unwrap_or(now_utc).format("%Y%m%dT%H%M%SZ").to_string();
-        let last_mod_line = if let Some(lm) = event.last_modified {
-            format!("LAST-MODIFIED:{}\r\n", lm.format("%Y%m%dT%H%M%SZ"))
-        } else {
-            format!("LAST-MODIFIED:{}\r\n", dtstamp)
-        };
-        let created_line = if let Some(c) = event.created {
-            format!("CREATED:{}\r\n", c.format("%Y%m%dT%H%M%SZ"))
-        } else {
-            format!("CREATED:{}\r\n", dtstamp)
-        };
-
-        let dtstart = if event.all_day {
-            format!("DTSTART;VALUE=DATE:{}", event.start.format("%Y%m%d"))
-        } else {
-            format!("DTSTART:{}", local_naive_to_utc(event.start).format("%Y%m%dT%H%M%SZ"))
-        };
-
-        let dtend = if event.all_day {
-            format!("DTEND;VALUE=DATE:{}", event.end.format("%Y%m%d"))
-        } else {
-            format!("DTEND:{}", local_naive_to_utc(event.end).format("%Y%m%dT%H%M%SZ"))
-        };
-
-        let summary_escaped = escape_ics_text(&event.summary);
-        let desc_line = event
-            .description
-            .as_ref()
-            .filter(|d| !d.is_empty())
-            .map(|d| format!("DESCRIPTION:{}\r\n", escape_ics_text(d)))
-            .unwrap_or_default();
-        let loc_line = event
-            .location
-            .as_ref()
-            .filter(|l| !l.is_empty())
-            .map(|l| format!("LOCATION:{}\r\n", escape_ics_text(l)))
-            .unwrap_or_default();
-        let rrule_line = event
-            .rrule
-            .as_ref()
-            .map(|r| format!("RRULE:{}\r\n", r))
-            .unwrap_or_default();
-
-        format!(
-            "BEGIN:VCALENDAR\r\n\
-             VERSION:2.0\r\n\
-             PRODID:-//rescal//rescal terminal calendar//EN\r\n\
-             BEGIN:VEVENT\r\n\
-             UID:{}\r\n\
-             DTSTAMP:{}\r\n\
-             {}{}\
-             {}\r\n\
-             {}\r\n\
-             SUMMARY:{}\r\n\
-             {}{}{}\
-             STATUS:CONFIRMED\r\n\
-             END:VEVENT\r\n\
-             END:VCALENDAR\r\n",
-            event.uid, dtstamp, created_line, last_mod_line, dtstart, dtend, summary_escaped, desc_line, loc_line, rrule_line
-        )
-    }
-
-    /// Merges local event fields into an existing remote VCALENDAR payload, preserving
-    /// unmanaged properties (ATTENDEE, VALARM, X-* and any other extension fields).
-    pub fn merge_remote_ics(remote_raw: &str, event: &Event) -> String {
-        let unfolded = unfold_lines(remote_raw);
-        let mut out: Vec<String> = Vec::new();
-        let mut in_vevent = false;
-        let mut nested_depth: usize = 0;
-        let mut found_vevent = false;
-        let now_utc = Utc::now();
-        let dtstamp = event.last_modified.unwrap_or(now_utc).format("%Y%m%dT%H%M%SZ").to_string();
-        let last_mod = event.last_modified.unwrap_or(now_utc).format("%Y%m%dT%H%M%SZ").to_string();
-
-        for line in unfolded.lines() {
-            let trimmed = line.trim();
-            if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("BEGIN:") {
-                if !in_vevent && trimmed[6..].eq_ignore_ascii_case("VEVENT") {
-                    in_vevent = true;
-                    found_vevent = true;
-                    out.push("BEGIN:VEVENT".to_string());
-                    continue;
-                }
-                if in_vevent {
-                    nested_depth += 1;
-                }
-                out.push(line.to_string());
-                continue;
-            }
-            if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("END:") && in_vevent {
-                if nested_depth > 0 {
-                    nested_depth -= 1;
-                    out.push(line.to_string());
-                    continue;
-                }
-                if trimmed[4..].eq_ignore_ascii_case("VEVENT") {
-                    // Insert managed properties before END:VEVENT
-                    out.push(format!("UID:{}", event.uid));
-                    out.push(format!("DTSTAMP:{}", dtstamp));
-                    out.push(format!("LAST-MODIFIED:{}", last_mod));
-                    if event.all_day {
-                        out.push(format!("DTSTART;VALUE=DATE:{}", event.start.format("%Y%m%d")));
-                        out.push(format!("DTEND;VALUE=DATE:{}", event.end.format("%Y%m%d")));
-                    } else {
-                        out.push(format!("DTSTART:{}", local_naive_to_utc(event.start).format("%Y%m%dT%H%M%SZ")));
-                        out.push(format!("DTEND:{}", local_naive_to_utc(event.end).format("%Y%m%dT%H%M%SZ")));
-                    }
-                    out.push(format!("SUMMARY:{}", escape_ics_text(&event.summary)));
-                    if let Some(d) = event.description.as_ref().filter(|d| !d.is_empty()) {
-                        out.push(format!("DESCRIPTION:{}", escape_ics_text(d)));
-                    }
-                    if let Some(l) = event.location.as_ref().filter(|l| !l.is_empty()) {
-                        out.push(format!("LOCATION:{}", escape_ics_text(l)));
-                    }
-                    if let Some(r) = event.rrule.as_ref() {
-                        out.push(format!("RRULE:{}", r));
-                    }
-                    out.push("END:VEVENT".to_string());
-                    in_vevent = false;
-                    continue;
-                }
-            }
-            if in_vevent && nested_depth == 0 {
-                let prop = trimmed.split([':', ';']).next().unwrap_or("");
-                let managed = prop.eq_ignore_ascii_case("UID")
-                    || prop.eq_ignore_ascii_case("DTSTAMP")
-                    || prop.eq_ignore_ascii_case("LAST-MODIFIED")
-                    || prop.eq_ignore_ascii_case("DTSTART")
-                    || prop.eq_ignore_ascii_case("DTEND")
-                    || prop.eq_ignore_ascii_case("DURATION")
-                    || prop.eq_ignore_ascii_case("SUMMARY")
-                    || prop.eq_ignore_ascii_case("DESCRIPTION")
-                    || prop.eq_ignore_ascii_case("LOCATION")
-                    || prop.eq_ignore_ascii_case("RRULE");
-                if managed {
-                    continue;
-                }
-            }
-            out.push(line.to_string());
-        }
-
-        if !found_vevent {
-            return Self::serialize_to_ics_utc(event);
-        }
-        let mut result = out.join("\r\n");
-        result.push_str("\r\n");
-        result
-    }
-
-    pub fn has_recurrence_id(content: &str) -> bool {
-        unfold_lines(content).lines().any(|line| {
-            line.trim()
-                .split([':', ';'])
-                .next()
-                .map(|p| p.eq_ignore_ascii_case("RECURRENCE-ID"))
-                .unwrap_or(false)
-        })
-    }
-
-    pub fn file_name_for_uid(uid: &str) -> String {
-        let sanitized: String = uid
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let trimmed = sanitized.trim_matches('.');
-        if trimmed.is_empty() {
-            "event".to_string()
-        } else {
-            trimmed.to_string()
-        }
-    }
-
-    pub fn write_to_file(event: &Event, calendar_dir: &Path) -> Result<()> {
-        fs::create_dir_all(calendar_dir)
-            .with_context(|| format!("Failed to create calendar dir {:?}", calendar_dir))?;
-        let safe_uid = Self::file_name_for_uid(&event.uid);
-        let filename = format!("{}.ics", safe_uid);
-        let file_path = calendar_dir.join(&filename);
-        let tmp_filename = format!(".tmp_{}.ics", safe_uid);
-        let tmp_path = calendar_dir.join(&tmp_filename);
-        let ics_data = Self::serialize_to_ics(event);
-        fs::write(&tmp_path, ics_data)
-            .with_context(|| format!("Failed to write temporary event ics file {:?}", tmp_path))?;
-        fs::rename(&tmp_path, &file_path)
-            .with_context(|| format!("Failed to atomically rename {:?} to {:?}", tmp_path, file_path))?;
-        Ok(())
-    }
-
-    pub fn delete_file(uid: &str, calendar_dir: &Path) -> Result<()> {
-        let safe_uid = Self::file_name_for_uid(uid);
-        let filename = format!("{}.ics", safe_uid);
-        let file_path = calendar_dir.join(filename);
-        if file_path.exists() {
-            fs::remove_file(&file_path)
-                .with_context(|| format!("Failed to delete event ics file {:?}", file_path))?;
-        }
-        Ok(())
-    }
 }
 
-fn local_naive_to_utc(naive: NaiveDateTime) -> DateTime<Utc> {
-    match Local.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
-        chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
-        chrono::LocalResult::None => naive.and_utc(),
-    }
-}
-
-fn unfold_lines(content: &str) -> Cow<'_, str> {
-    if !content.contains("\n ") && !content.contains("\n\t") {
-        return Cow::Borrowed(content);
-    }
-    let mut unfolded = String::with_capacity(content.len());
-    for line in content.lines() {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !unfolded.is_empty() {
-            unfolded.push_str(&line[1..]);
-        } else {
-            if !unfolded.is_empty() {
-                unfolded.push('\n');
-            }
-            unfolded.push_str(line);
-        }
-    }
-    Cow::Owned(unfolded)
-}
-
-/// Split an ICS content line into `(property_and_params, value)`, ignoring `:` inside double quotes.
-fn split_prop(line: &str) -> Option<(&str, &str)> {
+fn split_unquoted(s: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
     let mut in_quotes = false;
-    for (idx, b) in line.bytes().enumerate() {
-        match b {
-            b'"' => in_quotes = !in_quotes,
-            b':' if !in_quotes => return Some((&line[..idx], &line[idx + 1..])),
-            _ => {}
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        if c == '"' {
+            in_quotes = !in_quotes;
+        } else if c == sep && !in_quotes {
+            out.push(&s[start..i]);
+            start = i + c.len_utf8();
         }
     }
-    None
+    out.push(&s[start..]);
+    out
 }
 
-#[inline]
-fn parse_u32_digits(bytes: &[u8]) -> Option<u32> {
-    let mut val = 0u32;
-    for &b in bytes {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        val = val * 10 + (b - b'0') as u32;
-    }
-    Some(val)
-}
-
-#[inline]
-fn parse_ascii_date(bytes: &[u8]) -> Option<NaiveDate> {
-    if bytes.len() != 8 {
-        return None;
-    }
-    let y = parse_u32_digits(&bytes[0..4])? as i32;
-    let m = parse_u32_digits(&bytes[4..6])?;
-    let d = parse_u32_digits(&bytes[6..8])?;
-    NaiveDate::from_ymd_opt(y, m, d)
-}
-
-#[inline]
-fn parse_ascii_datetime(bytes: &[u8]) -> Option<NaiveDateTime> {
-    if bytes.len() == 15 && bytes[8] == b'T' {
-        let date = parse_ascii_date(&bytes[0..8])?;
-        let h = parse_u32_digits(&bytes[9..11])?;
-        let m = parse_u32_digits(&bytes[11..13])?;
-        let s = parse_u32_digits(&bytes[13..15])?;
-        let time = NaiveTime::from_hms_opt(h, m, s)?;
-        Some(NaiveDateTime::new(date, time))
-    } else if bytes.len() == 13 && bytes[8] == b'T' {
-        let date = parse_ascii_date(&bytes[0..8])?;
-        let h = parse_u32_digits(&bytes[9..11])?;
-        let m = parse_u32_digits(&bytes[11..13])?;
-        let time = NaiveTime::from_hms_opt(h, m, 0)?;
-        Some(NaiveDateTime::new(date, time))
-    } else {
-        None
-    }
-}
-
-fn header_has_value_date(prop_header: &str) -> bool {
-    let bytes = prop_header.as_bytes();
-    const NEEDLE: &[u8] = b"VALUE=DATE";
-    bytes
-        .windows(NEEDLE.len())
-        .any(|w| w.eq_ignore_ascii_case(NEEDLE))
-}
-
-/// Parses an RFC 5545 ISO-8601 duration such as `PT1H30M`, `P1D`, `P2W`, or `P1DT2H`.
-fn parse_ics_duration(val: &str) -> Option<Duration> {
-    let mut s = val.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let negative = if let Some(rest) = s.strip_prefix('-') {
-        s = rest;
-        true
-    } else if let Some(rest) = s.strip_prefix('+') {
-        s = rest;
-        false
-    } else {
-        false
-    };
-    let s = s.strip_prefix('P').or_else(|| s.strip_prefix('p'))?;
-    if s.is_empty() {
-        return None;
-    }
-
-    let mut total_secs = 0i64;
-    let mut in_time = false;
-    let mut num = 0i64;
-    let mut has_digit = false;
-    let mut saw_unit = false;
-
-    for b in s.bytes() {
-        if b.is_ascii_digit() {
-            num = num.checked_mul(10)?.checked_add((b - b'0') as i64)?;
-            has_digit = true;
+/// Joins folded lines (RFC 5545 §3.1) and drops blank lines. Lines are only
+/// copied when they actually were folded.
+fn unfold(text: &str) -> Vec<Cow<'_, str>> {
+    let mut lines: Vec<Cow<str>> = Vec::new();
+    for raw in text.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(rest) = raw.strip_prefix([' ', '\t'])
+            && let Some(last) = lines.last_mut()
+        {
+            last.to_mut().push_str(rest);
             continue;
         }
-        match b.to_ascii_uppercase() {
-            b'T' if !in_time && !has_digit => {
-                in_time = true;
-            }
-            b'W' if !in_time && has_digit => {
-                total_secs = total_secs.checked_add(num.checked_mul(7 * 86_400)?)?;
-                num = 0;
-                has_digit = false;
-                saw_unit = true;
-            }
-            b'D' if !in_time && has_digit => {
-                total_secs = total_secs.checked_add(num.checked_mul(86_400)?)?;
-                num = 0;
-                has_digit = false;
-                saw_unit = true;
-            }
-            b'H' if in_time && has_digit => {
-                total_secs = total_secs.checked_add(num.checked_mul(3_600)?)?;
-                num = 0;
-                has_digit = false;
-                saw_unit = true;
-            }
-            b'M' if in_time && has_digit => {
-                total_secs = total_secs.checked_add(num.checked_mul(60)?)?;
-                num = 0;
-                has_digit = false;
-                saw_unit = true;
-            }
-            b'S' if in_time && has_digit => {
-                total_secs = total_secs.checked_add(num)?;
-                num = 0;
-                has_digit = false;
-                saw_unit = true;
-            }
-            _ => return None,
+        if !raw.trim().is_empty() {
+            lines.push(Cow::Borrowed(raw));
         }
     }
-
-    if !saw_unit || has_digit {
-        return None;
-    }
-    if negative {
-        total_secs = -total_secs;
-    }
-    Some(Duration::seconds(total_secs))
+    lines
 }
 
-fn parse_ics_datetime(val: &str, prop_header: &str) -> Result<(NaiveDateTime, bool)> {
-    let val = val.trim();
-    if header_has_value_date(prop_header) || val.len() == 8 {
-        // YYYYMMDD
-        let date = parse_ascii_date(val.as_bytes())
-            .or_else(|| NaiveDate::parse_from_str(val, "%Y%m%d").ok())
-            .with_context(|| format!("Failed to parse date '{}'", val))?;
-        let time = NaiveTime::from_hms_opt(0, 0, 0).ok_or_else(|| anyhow!("Invalid time"))?;
-        return Ok((NaiveDateTime::new(date, time), true));
-    }
-
-    // Check if ends with 'Z' (UTC): convert to the machine's local wall-clock time.
-    if let Some(trimmed) = val.strip_suffix('Z') {
-        if let Some(dt) = parse_ascii_datetime(trimmed.as_bytes()) {
-            let utc_dt: DateTime<Utc> = DateTime::from_naive_utc_and_offset(dt, Utc);
-            return Ok((utc_dt.with_timezone(&Local).naive_local(), false));
-        }
-        if let Ok(dt) = DateTime::parse_from_rfc3339(val) {
-            return Ok((dt.with_timezone(&Local).naive_local(), false));
-        }
-    }
-
-    // Local YYYYMMDDTHHMMSS or YYYYMMDDTHHMM
-    if let Some(dt) = parse_ascii_datetime(val.as_bytes()) {
-        return Ok((dt, false));
-    }
-
-    Err(anyhow!("Unsupported ICS datetime format: '{}'", val))
+/// `Some(name)` if `line` is `BEGIN:<name>` (case-insensitive).
+fn begin_of(line: &str) -> Option<&str> {
+    let line = line.trim();
+    line.get(..6)
+        .filter(|p| p.eq_ignore_ascii_case("BEGIN:"))
+        .map(|_| line[6..].trim())
 }
 
-pub fn parse_ics_utc_datetime(val: &str) -> Option<DateTime<Utc>> {
-    let clean = val.trim();
-    let s = clean.strip_suffix('Z').unwrap_or(clean);
-    if let Some(dt) = parse_ascii_datetime(s.as_bytes()) {
-        return Some(DateTime::from_naive_utc_and_offset(dt, Utc));
-    }
-    if let Some(d) = parse_ascii_date(s.as_bytes()) {
-        let dt = d.and_hms_opt(0, 0, 0)?;
-        return Some(DateTime::from_naive_utc_and_offset(dt, Utc));
-    }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(clean) {
-        return Some(dt.with_timezone(&Utc));
-    }
-    None
+/// `Some(name)` if `line` is `END:<name>` (case-insensitive).
+fn end_of(line: &str) -> Option<&str> {
+    let line = line.trim();
+    line.get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("END:"))
+        .map(|_| line[4..].trim())
 }
 
-/// Zero-allocation case-insensitive substring check for ASCII inputs,
-/// falling back to Unicode lowercase comparison otherwise.
-#[inline]
-pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if haystack.is_ascii() && needle.is_ascii() {
-        let h = haystack.as_bytes();
-        let n = needle.as_bytes();
-        if n.len() > h.len() {
-            return false;
+/// Parses an iCalendar document into calendar objects grouped by UID.
+///
+/// `file_name` is used for the object when the document holds a single UID;
+/// documents bundling several UIDs get one object (and file name) per UID.
+pub fn parse_objects(
+    text: &str,
+    calendar_id: &str,
+    file_name: Option<&str>,
+) -> Result<Vec<CalendarObject>> {
+    let lines = unfold(text);
+    let mut preamble: Vec<String> = Vec::new();
+    let mut vevents: Vec<&[Cow<str>]> = Vec::new();
+    let mut i = 0;
+    let mut saw_calendar = false;
+
+    while i < lines.len() {
+        let line = &lines[i];
+        if let Some(component) = begin_of(line) {
+            if component.eq_ignore_ascii_case("VCALENDAR") {
+                saw_calendar = true;
+                i += 1;
+                continue;
+            }
+            let end = find_component_end(&lines, i, component)?;
+            if component.eq_ignore_ascii_case("VEVENT") {
+                vevents.push(&lines[i + 1..end]);
+            } else {
+                preamble.extend(lines[i..=end].iter().map(|l| l.to_string()));
+            }
+            i = end + 1;
+            continue;
         }
-        h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+        if end_of(line).is_some() {
+            i += 1;
+            continue;
+        }
+        let keep = ContentLine::parse(line).is_some_and(|cl| {
+            !(cl.name.eq_ignore_ascii_case("VERSION") || cl.name.eq_ignore_ascii_case("PRODID"))
+        });
+        if keep {
+            preamble.push(line.to_string());
+        }
+        i += 1;
+    }
+    if !saw_calendar {
+        bail!("not an iCalendar document (missing BEGIN:VCALENDAR)");
+    }
+
+    let mut by_uid: BTreeMap<String, Vec<Event>> = BTreeMap::new();
+    let mut order = Vec::new();
+    for body in vevents {
+        let event = parse_vevent(body, calendar_id)?;
+        if !by_uid.contains_key(&event.uid) {
+            order.push(event.uid.clone());
+        }
+        by_uid.entry(event.uid.clone()).or_default().push(event);
+    }
+
+    let single = order.len() == 1;
+    Ok(order
+        .into_iter()
+        .filter_map(|uid| {
+            let mut events = by_uid.remove(&uid)?;
+            events.sort_by_key(|e| e.recurrence_id);
+            Some(CalendarObject {
+                calendar_id: calendar_id.to_string(),
+                file_name: match file_name {
+                    Some(name) if single => name.to_string(),
+                    _ => file_name_for_uid(&uid),
+                },
+                uid,
+                events,
+                preamble: preamble.clone(),
+            })
+        })
+        .collect())
+}
+
+/// Parses a document that must contain exactly one calendar object.
+pub fn parse_object(
+    text: &str,
+    calendar_id: &str,
+    file_name: Option<&str>,
+) -> Result<CalendarObject> {
+    let mut objects = parse_objects(text, calendar_id, file_name)?;
+    match objects.len() {
+        1 => Ok(objects.remove(0)),
+        0 => bail!("iCalendar document contains no VEVENT"),
+        n => bail!("iCalendar document contains {} different UIDs", n),
+    }
+}
+
+fn find_component_end(lines: &[Cow<str>], begin: usize, component: &str) -> Result<usize> {
+    let mut depth = 0usize;
+    for (j, line) in lines.iter().enumerate().skip(begin) {
+        if begin_of(line).is_some() {
+            depth += 1;
+        } else if let Some(name) = end_of(line) {
+            depth -= 1;
+            if depth == 0 {
+                if !name.eq_ignore_ascii_case(component) {
+                    bail!("mismatched END for BEGIN:{}", component);
+                }
+                return Ok(j);
+            }
+        }
+    }
+    bail!("unterminated BEGIN:{}", component)
+}
+
+fn parse_vevent(body: &[Cow<str>], calendar_id: &str) -> Result<Event> {
+    let mut uid = None;
+    let mut summary = String::new();
+    let mut description = None;
+    let mut location = None;
+    let mut start = None;
+    let mut end = None;
+    let mut duration = None;
+    let mut all_day = false;
+    let mut tzid = None;
+    let mut rrule = None;
+    let mut exdates = Vec::new();
+    let mut recurrence_id = None;
+    let mut status = None;
+    let mut last_modified = None;
+    let mut created = None;
+    let mut dtstamp = None;
+    let mut extra = Vec::new();
+
+    let mut i = 0;
+    while i < body.len() {
+        let line: &str = &body[i];
+        if let Some(component) = begin_of(line) {
+            let end_idx = find_component_end(body, i, component)?;
+            extra.extend(body[i..=end_idx].iter().map(|l| l.to_string()));
+            i = end_idx + 1;
+            continue;
+        }
+        i += 1;
+        let Some(cl) = ContentLine::parse(line) else {
+            continue;
+        };
+        match &*cl.upper_name() {
+            "UID" => uid = Some(cl.value.trim().to_string()),
+            "SUMMARY" => summary = unescape_text(cl.value),
+            "DESCRIPTION" => description = Some(unescape_text(cl.value)),
+            "LOCATION" => location = Some(unescape_text(cl.value)),
+            "STATUS" => status = Some(cl.value.trim().to_ascii_uppercase()),
+            "RRULE" => rrule = Some(cl.value.trim().to_string()),
+            "DTSTART" => {
+                let (dt, is_date) = parse_date_time(&cl, cl.value)?;
+                start = Some(dt);
+                all_day = is_date;
+                tzid = cl
+                    .param("TZID")
+                    .filter(|z| resolve_tz(z).is_some())
+                    .map(str::to_string);
+            }
+            "DTEND" => end = Some(parse_date_time(&cl, cl.value)?.0),
+            "DURATION" => duration = parse_duration(cl.value.trim()),
+            "RECURRENCE-ID" => recurrence_id = Some(parse_date_time(&cl, cl.value)?.0),
+            "EXDATE" => {
+                for value in cl.value.split(',') {
+                    exdates.push(parse_date_time(&cl, value)?.0);
+                }
+            }
+            "LAST-MODIFIED" => last_modified = parse_utc_stamp(cl.value),
+            "CREATED" => created = parse_utc_stamp(cl.value),
+            "DTSTAMP" => dtstamp = parse_utc_stamp(cl.value),
+            _ => extra.push(line.to_string()),
+        }
+    }
+
+    let uid = uid.ok_or_else(|| anyhow!("VEVENT missing UID"))?;
+    let start = start.ok_or_else(|| anyhow!("VEVENT '{}' missing DTSTART", uid))?;
+    let end = end
+        .or_else(|| duration.map(|d| start + d))
+        .unwrap_or_else(|| {
+            if all_day {
+                start + Duration::days(1)
+            } else {
+                start
+            }
+        });
+
+    Ok(Event {
+        uid,
+        calendar_id: calendar_id.to_string(),
+        recurrence_id,
+        summary: if summary.is_empty() {
+            "Untitled Event".to_string()
+        } else {
+            summary
+        },
+        description,
+        location,
+        start,
+        end: end.max(start),
+        all_day,
+        rrule,
+        exdates,
+        status,
+        tzid,
+        last_modified: last_modified.or(dtstamp).or(created),
+        created,
+        extra,
+    })
+}
+
+fn resolve_tz(tzid: &str) -> Option<chrono_tz::Tz> {
+    tzid.trim().trim_start_matches('/').parse().ok()
+}
+
+/// Converts a wall-clock time in `tz` to local time.
+fn tz_to_local<Tz: TimeZone>(tz: &Tz, naive: NaiveDateTime) -> NaiveDateTime {
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) | LocalResult::Ambiguous(dt, _) => {
+            dt.with_timezone(&Local).naive_local()
+        }
+        // Non-existent wall time (DST gap): interpret one hour later.
+        LocalResult::None => tz_to_local(tz, naive + Duration::hours(1)),
+    }
+}
+
+/// Converts local wall-clock time to UTC.
+pub fn local_to_utc(naive: NaiveDateTime) -> DateTime<Utc> {
+    match Local.from_local_datetime(&naive) {
+        LocalResult::Single(dt) | LocalResult::Ambiguous(dt, _) => dt.with_timezone(&Utc),
+        LocalResult::None => local_to_utc(naive + Duration::hours(1)) - Duration::hours(1),
+    }
+}
+
+pub fn utc_to_local(utc: DateTime<Utc>) -> NaiveDateTime {
+    utc.with_timezone(&Local).naive_local()
+}
+
+/// Fast path for the fixed-width basic formats `YYYYMMDD`, `YYYYMMDDTHHMM`
+/// and `YYYYMMDDTHHMMSS` (no `Z`). Returns `None` for anything else.
+fn parse_basic(value: &str) -> Option<NaiveDateTime> {
+    let b = value.as_bytes();
+    let num = |range: std::ops::Range<usize>| -> Option<u32> {
+        b.get(range)?.iter().try_fold(0u32, |acc, &d| {
+            d.is_ascii_digit().then(|| acc * 10 + u32::from(d - b'0'))
+        })
+    };
+    let date = NaiveDate::from_ymd_opt(num(0..4)? as i32, num(4..6)?, num(6..8)?)?;
+    let time = match b.len() {
+        8 => NaiveTime::MIN,
+        13 | 15 if b[8] | 0x20 == b't' => {
+            let sec = if b.len() == 15 { num(13..15)? } else { 0 };
+            NaiveTime::from_hms_opt(num(9..11)?, num(11..13)?, sec)?
+        }
+        _ => return None,
+    };
+    Some(date.and_time(time))
+}
+
+/// Parses a DATE or DATE-TIME property value into local time.
+/// Returns `(value, is_date)`.
+fn parse_date_time(cl: &ContentLine, value: &str) -> Result<(NaiveDateTime, bool)> {
+    let value = value.trim();
+    let invalid = || anyhow!("invalid date/time '{}' in {}", value, cl.name);
+    let is_date = value.len() == 8
+        || cl
+            .param("VALUE")
+            .is_some_and(|v| v.eq_ignore_ascii_case("DATE"));
+    if is_date {
+        let date = parse_basic(value.get(..8).unwrap_or(value)).ok_or_else(invalid)?;
+        return Ok((date, true));
+    }
+    let (naive_str, utc) = match value.strip_suffix(['Z', 'z']) {
+        Some(s) => (s, true),
+        None => (value, false),
+    };
+    let naive = parse_basic(naive_str).ok_or_else(invalid)?;
+    let local = if utc {
+        utc_to_local(Utc.from_utc_datetime(&naive))
+    } else if let Some(tz) = cl.param("TZID").and_then(resolve_tz) {
+        tz_to_local(&tz, naive)
     } else {
-        haystack.to_lowercase().contains(&needle.to_lowercase())
+        naive
+    };
+    Ok((local, false))
+}
+
+/// Parses `LAST-MODIFIED` / `CREATED` / `DTSTAMP` style UTC stamps.
+pub fn parse_utc_stamp(value: &str) -> Option<DateTime<Utc>> {
+    let v = value.trim();
+    match parse_basic(v.trim_end_matches(['Z', 'z'])) {
+        Some(dt) => Some(Utc.from_utc_datetime(&dt)),
+        None => DateTime::parse_from_rfc3339(v)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc)),
     }
 }
 
-fn escape_ics_text(text: &str) -> String {
+/// Parses an RFC 5545 DURATION such as `PT1H30M`, `P1D`, `-PT15M`, `P2W`.
+pub fn parse_duration(value: &str) -> Option<Duration> {
+    let (sign, rest) = match value.strip_prefix('-') {
+        Some(r) => (-1, r),
+        None => (1, value.strip_prefix('+').unwrap_or(value)),
+    };
+    let rest = rest.strip_prefix(['P', 'p'])?;
+    let mut total = Duration::zero();
+    let mut number = String::new();
+    let mut in_time = false;
+    for c in rest.chars() {
+        match c.to_ascii_uppercase() {
+            'T' => in_time = true,
+            d if d.is_ascii_digit() => number.push(d),
+            unit => {
+                let n: i64 = number.parse().ok()?;
+                number.clear();
+                total += match (unit, in_time) {
+                    ('W', false) => Duration::weeks(n),
+                    ('D', false) => Duration::days(n),
+                    ('H', true) => Duration::hours(n),
+                    ('M', true) => Duration::minutes(n),
+                    ('S', true) => Duration::seconds(n),
+                    _ => return None,
+                };
+            }
+        }
+    }
+    number.is_empty().then_some(total * sign)
+}
+
+fn unescape_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n' | 'N') => out.push('\n'),
+            Some(other @ ('\\' | ';' | ',' | ':' | '"')) => out.push(other),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '\\' => out.push_str(r"\\"),
-            ';' => out.push_str(r"\;"),
-            ',' => out.push_str(r"\,"),
-            '\n' => out.push_str(r"\n"),
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\n' => out.push_str("\\n"),
             '\r' => {}
             _ => out.push(c),
         }
@@ -787,39 +483,305 @@ fn escape_ics_text(text: &str) -> String {
     out
 }
 
-fn unescape_ics_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(&next) = chars.peek() {
-                match next {
-                    'n' | 'N' => {
-                        chars.next();
-                        out.push('\n');
-                    }
-                    '\\' => {
-                        chars.next();
-                        out.push('\\');
-                    }
-                    ';' => {
-                        chars.next();
-                        out.push(';');
-                    }
-                    ',' => {
-                        chars.next();
-                        out.push(',');
-                    }
-                    _ => {
-                        out.push(c);
-                    }
-                }
-            } else {
-                out.push(c);
+/// How DATE-TIME values of an object are written.
+enum TimeMode<'a> {
+    Utc,
+    Floating,
+    Zone(&'a str, chrono_tz::Tz),
+}
+
+impl TimeMode<'_> {
+    fn format(&self, name: &str, dt: NaiveDateTime, all_day: bool) -> String {
+        if all_day {
+            return format!("{};VALUE=DATE:{}", name, dt.format("%Y%m%d"));
+        }
+        match self {
+            TimeMode::Utc => format!("{}:{}", name, local_to_utc(dt).format("%Y%m%dT%H%M%SZ")),
+            TimeMode::Floating => format!("{}:{}", name, dt.format("%Y%m%dT%H%M%S")),
+            TimeMode::Zone(id, tz) => {
+                let zoned = local_to_utc(dt).with_timezone(tz).naive_local();
+                format!("{};TZID={}:{}", name, id, zoned.format("%Y%m%dT%H%M%S"))
             }
-        } else {
-            out.push(c);
         }
     }
+}
+
+/// Serializes a calendar object as a complete VCALENDAR document (CRLF, folded).
+pub fn serialize(object: &CalendarObject) -> String {
+    let anchor = object.primary();
+    let mode = match anchor
+        .tzid
+        .as_deref()
+        .and_then(|id| resolve_tz(id).map(|tz| (id, tz)))
+    {
+        Some((id, tz)) => TimeMode::Zone(id, tz),
+        None if anchor.rrule.is_some() || object.events.len() > 1 => TimeMode::Floating,
+        None => TimeMode::Utc,
+    };
+    let stamp = |dt: DateTime<Utc>| dt.format("%Y%m%dT%H%M%SZ").to_string();
+    let now = Utc::now();
+
+    let mut lines: Vec<String> = vec![
+        "BEGIN:VCALENDAR".into(),
+        "VERSION:2.0".into(),
+        format!("PRODID:{}", PRODID),
+    ];
+    lines.extend(object.preamble.iter().cloned());
+    for ev in &object.events {
+        lines.push("BEGIN:VEVENT".into());
+        lines.push(format!("UID:{}", ev.uid));
+        lines.push(format!("DTSTAMP:{}", stamp(now)));
+        if let Some(c) = ev.created {
+            lines.push(format!("CREATED:{}", stamp(c)));
+        }
+        lines.push(format!(
+            "LAST-MODIFIED:{}",
+            stamp(ev.last_modified.unwrap_or(now))
+        ));
+        if let Some(rid) = ev.recurrence_id {
+            lines.push(mode.format("RECURRENCE-ID", rid, ev.all_day));
+        }
+        lines.push(mode.format("DTSTART", ev.start, ev.all_day));
+        lines.push(mode.format("DTEND", ev.end, ev.all_day));
+        lines.push(format!("SUMMARY:{}", escape_text(&ev.summary)));
+        if let Some(d) = &ev.description {
+            lines.push(format!("DESCRIPTION:{}", escape_text(d)));
+        }
+        if let Some(l) = &ev.location {
+            lines.push(format!("LOCATION:{}", escape_text(l)));
+        }
+        if let Some(s) = &ev.status {
+            lines.push(format!("STATUS:{}", s));
+        }
+        if let Some(r) = &ev.rrule {
+            lines.push(format!("RRULE:{}", r));
+        }
+        for ex in &ev.exdates {
+            lines.push(mode.format("EXDATE", *ex, ev.all_day));
+        }
+        lines.extend(ev.extra.iter().cloned());
+        lines.push("END:VEVENT".into());
+    }
+    lines.push("END:VCALENDAR".into());
+
+    let mut out = String::with_capacity(lines.iter().map(|l| l.len() + 4).sum());
+    for line in &lines {
+        fold_into(&mut out, line);
+    }
     out
+}
+
+/// Appends `line` folded at 75 octets (RFC 5545 §3.1), never splitting a
+/// UTF-8 character, terminated by CRLF.
+fn fold_into(out: &mut String, line: &str) {
+    let mut width = 0;
+    for c in line.chars() {
+        let len = c.len_utf8();
+        if width + len > 75 {
+            out.push_str("\r\n ");
+            width = 1;
+        }
+        out.push(c);
+        width += len;
+    }
+    out.push_str("\r\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dt(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    const FOREIGN: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Example Corp//EN\r\n\
+X-WR-CALNAME:Team\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:Europe/Rome\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:19701025T030000\r\n\
+TZOFFSETFROM:+0200\r\n\
+TZOFFSETTO:+0100\r\n\
+END:STANDARD\r\n\
+END:VTIMEZONE\r\n\
+BEGIN:VEVENT\r\n\
+UID:series-1@example.com\r\n\
+DTSTAMP:20260901T080000Z\r\n\
+DTSTART;TZID=Europe/Rome:20260907T100000\r\n\
+DURATION:PT45M\r\n\
+SUMMARY:Team Standup\\, daily\r\n\
+DESCRIPTION:Line one\\nLine two with a very long text that needs folding because it is lo\r\n\
+\x20nger than seventy-five octets\r\n\
+RRULE:FREQ=WEEKLY;BYDAY=MO,WE\r\n\
+EXDATE;TZID=Europe/Rome:20260909T100000\r\n\
+ATTENDEE;CN=\"Alex: Example\":mailto:user@example.com\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+TRIGGER:-PT10M\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:series-1@example.com\r\n\
+RECURRENCE-ID;TZID=Europe/Rome:20260914T100000\r\n\
+DTSTART;TZID=Europe/Rome:20260914T110000\r\n\
+DTEND;TZID=Europe/Rome:20260914T114500\r\n\
+SUMMARY:Team Standup (moved)\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+    #[test]
+    fn parses_foreign_series_with_override() {
+        let obj = parse_object(FOREIGN, "team", Some("abc.ics")).unwrap();
+        assert_eq!(obj.uid, "series-1@example.com");
+        assert_eq!(obj.file_name, "abc.ics");
+        assert_eq!(obj.events.len(), 2);
+        let master = obj.master().unwrap();
+        assert_eq!(master.summary, "Team Standup, daily");
+        assert!(
+            master
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("longer than seventy-five")
+        );
+        assert_eq!(master.duration_minutes(), 45);
+        assert_eq!(master.rrule.as_deref(), Some("FREQ=WEEKLY;BYDAY=MO,WE"));
+        assert_eq!(master.exdates.len(), 1);
+        assert_eq!(master.tzid.as_deref(), Some("Europe/Rome"));
+        assert!(master.extra.iter().any(|l| l.starts_with("ATTENDEE")));
+        assert!(master.extra.iter().any(|l| l == "BEGIN:VALARM"));
+        assert!(obj.preamble.iter().any(|l| l == "X-WR-CALNAME:Team"));
+        assert!(obj.preamble.iter().any(|l| l == "BEGIN:VTIMEZONE"));
+        assert!(obj.events[1].recurrence_id.is_some());
+    }
+
+    #[test]
+    fn roundtrip_preserves_content() {
+        let obj = parse_object(FOREIGN, "team", Some("abc.ics")).unwrap();
+        let text = serialize(&obj);
+        assert!(text.contains("TZID=Europe/Rome:20260907T100000"));
+        assert!(text.contains("BEGIN:VALARM"));
+        assert!(text.contains("ATTENDEE;CN=\"Alex: Example\":mailto:user@example.com"));
+        assert!(text.lines().all(|l| l.len() <= 76), "lines must be folded");
+        let back = parse_object(&text, "team", Some("abc.ics")).unwrap();
+        assert_eq!(back.fingerprint(), obj.fingerprint());
+        assert_eq!(back.preamble, obj.preamble);
+    }
+
+    #[test]
+    fn single_event_written_as_utc_and_read_back_as_local() {
+        let mut e = Event::new(
+            "default",
+            "Gym; legs, arms",
+            dt("2026-09-08 10:00"),
+            dt("2026-09-08 11:30"),
+        );
+        e.location = Some("Main St\n2nd floor".into());
+        let obj = CalendarObject::new(e.clone());
+        let text = serialize(&obj);
+        assert!(text.contains("SUMMARY:Gym\\; legs\\, arms"));
+        assert!(text.contains(&format!(
+            "DTSTART:{}",
+            local_to_utc(e.start).format("%Y%m%dT%H%M%SZ")
+        )));
+        let back = parse_object(&text, "default", None).unwrap();
+        assert_eq!(back.events[0].start, e.start);
+        assert_eq!(back.events[0].end, e.end);
+        assert_eq!(back.events[0].location, e.location);
+        assert_eq!(back.file_name, format!("{}.ics", e.uid));
+    }
+
+    #[test]
+    fn legacy_floating_file_parses() {
+        let legacy = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:abc\r\n\
+DTSTART:20260908T100000\r\nDTEND:20260908T110000\r\nSUMMARY:Run\r\n\
+LAST-MODIFIED:20260901T120000Z\r\nSTATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let obj = parse_object(legacy, "default", Some("abc.ics")).unwrap();
+        let e = &obj.events[0];
+        assert_eq!(e.start, dt("2026-09-08 10:00"));
+        assert_eq!(e.status.as_deref(), Some("CONFIRMED"));
+        assert!(e.last_modified.is_some());
+    }
+
+    #[test]
+    fn all_day_events() {
+        let text = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:h\nDTSTART;VALUE=DATE:20261225\nSUMMARY:Holiday\nEND:VEVENT\nEND:VCALENDAR\n";
+        let obj = parse_object(text, "h", None).unwrap();
+        let e = &obj.events[0];
+        assert!(e.all_day);
+        assert_eq!(e.end, dt("2026-12-26 00:00"));
+        assert!(serialize(&obj).contains("DTSTART;VALUE=DATE:20261225"));
+    }
+
+    #[test]
+    fn bundles_split_by_uid() {
+        let text = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nDTSTART:20260901T100000\nEND:VEVENT\n\
+BEGIN:VEVENT\nUID:b\nDTSTART:20260902T100000\nEND:VEVENT\nEND:VCALENDAR\n";
+        let objs = parse_objects(text, "c", Some("bundle.ics")).unwrap();
+        assert_eq!(objs.len(), 2);
+        assert_eq!(objs[0].file_name, "a.ics");
+        assert_eq!(objs[1].file_name, "b.ics");
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(parse_objects("hello", "c", None).is_err());
+        assert!(
+            parse_object(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:x\nEND:VEVENT\nEND:VCALENDAR",
+                "c",
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn basic_date_time_formats() {
+        assert_eq!(parse_basic("20260908"), Some(dt("2026-09-08 00:00")));
+        assert_eq!(parse_basic("20260908T1030"), Some(dt("2026-09-08 10:30")));
+        assert_eq!(
+            parse_basic("20260908t103005").map(|d| d.time().to_string()),
+            Some("10:30:05".into())
+        );
+        for bad in [
+            "2026090",
+            "20261308",
+            "20260908T25",
+            "2026-09-08",
+            "20260908X103000",
+            "２０２６",
+        ] {
+            assert_eq!(parse_basic(bad), None, "{}", bad);
+        }
+        assert_eq!(
+            parse_utc_stamp("2026-09-01T10:00:00+02:00")
+                .unwrap()
+                .to_rfc3339(),
+            "2026-09-01T08:00:00+00:00"
+        );
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("PT1H30M"), Some(Duration::minutes(90)));
+        assert_eq!(parse_duration("P1D"), Some(Duration::days(1)));
+        assert_eq!(parse_duration("P2W"), Some(Duration::weeks(2)));
+        assert_eq!(parse_duration("-PT15M"), Some(Duration::minutes(-15)));
+        assert_eq!(parse_duration("P1DT2H"), Some(Duration::hours(26)));
+        assert_eq!(parse_duration("1H"), None);
+    }
+
+    #[test]
+    fn folding_respects_utf8() {
+        let mut out = String::new();
+        fold_into(&mut out, &format!("SUMMARY:{}", "é".repeat(60)));
+        for line in out.split("\r\n").filter(|l| !l.is_empty()) {
+            assert!(line.len() <= 75);
+        }
+        assert_eq!(unfold(&out)[0], format!("SUMMARY:{}", "é".repeat(60)));
+    }
 }
